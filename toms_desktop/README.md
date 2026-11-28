@@ -164,7 +164,8 @@ cd "Project TOWEMS/toms_desktop"
 `build_installer.py` packages `dist\TOWEMS-Armory.exe` and the documentation into
 `dist\TOWEMS-Armory-Setup.exe`. The installer writes to
 `%LOCALAPPDATA%\Programs\TOWEMS Armory` by default and does not require
-administrator rights.
+administrator rights. Every rebuild then runs the offscreen PySide6 lifecycle
+regression test; a failure makes the build exit non-zero.
 
 ## Tests and verification
 
@@ -173,10 +174,13 @@ cd "Project TOWEMS/toms_desktop"
 .venv/Scripts/python.exe -m pytest tests -q
 ```
 
-Current desktop suite: **16 passed**. It covers firearm identity and butt-number
+Current desktop suite: **17 passed**. It covers firearm identity and butt-number
 uniqueness, assignments and history, issue/return rules, ammunition
 reconciliation, adjustments, password hashing, PDF/Excel output, HTTPS policy,
-backup and a full mocked synchronization cycle.
+backup and a full mocked synchronization cycle. The offscreen PySide6 lifecycle
+test additionally drives registration, designation, issue, a partial ammunition
+return, receipts, transaction history and PDF/Excel reports through the real
+widgets, using a temporary database and no TOWEMS access.
 
 Central Armory regression suite: **49 passed**.
 

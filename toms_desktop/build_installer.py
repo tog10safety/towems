@@ -30,6 +30,17 @@ def main() -> int:
     if not setup.exists():
         print("Installer executable was not produced.")
         return 1
+    # Every rebuild must exercise the real offscreen UI lifecycle before the
+    # resulting binaries are considered ready.
+    run(
+        [
+            str(PYTHON),
+            "-m",
+            "pytest",
+            "tests/test_ui_lifecycle.py",
+            "-q",
+        ]
+    )
     print(f"Application: {app} ({app.stat().st_size / 1024 / 1024:.1f} MiB)")
     print(f"Installer:   {setup} ({setup.stat().st_size / 1024 / 1024:.1f} MiB)")
     return 0
