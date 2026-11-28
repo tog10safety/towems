@@ -8,6 +8,7 @@ self-contained and needs no network or administrator rights.
 from __future__ import annotations
 
 import os
+import queue
 import shutil
 import subprocess
 import sys
@@ -115,27 +116,38 @@ def create_schedule(target: Path) -> tuple[bool, str]:
 
 def write_uninstaller(install_dir: Path) -> Path:
     path = install_dir / "uninstall.ps1"
-    script = f"""$ErrorActionPreference = 'SilentlyContinue'
+    script = f"""param(
+    [switch]$KeepData,
+    [switch]$RemoveData
+)
+$ErrorActionPreference = 'SilentlyContinue'
 $dir = Split-Path -Parent $MyInvocation.MyCommand.Path
-schtasks.exe /Delete /TN {ps_quote(TASK_NAME)} /F | Out-Null
+schtasks.exe /Delete /TN {ps_quote(TASK_NAME)} /F 2>$null | Out-Null
 Remove-Item (Join-Path $env:APPDATA 'Microsoft\\Windows\\Start Menu\\Programs\\TOWEMS Armory') -Recurse -Force
 Remove-Item (Join-Path $env:USERPROFILE 'Desktop\\TOWEMS Armory.lnk') -Force
 Remove-Item {ps_quote('HKCU:' + UNINSTALL_KEY)} -Recurse -Force
 $data = Join-Path $env:LOCALAPPDATA 'TOWEMS Armory Management'
 if (Test-Path $data) {{
-    Add-Type -AssemblyName System.Windows.Forms
-    $answer = [System.Windows.Forms.MessageBox]::Show(
-        'The application will be removed. Do you also want to permanently delete the local armory database, receipts and backups?`n`nChoose No to retain the data for recovery or lawful retention.',
-        'TOWEMS Armory Uninstall',
-        [System.Windows.Forms.MessageBoxButtons]::YesNo,
-        [System.Windows.Forms.MessageBoxIcon]::Warning
-    )
-    if ($answer -eq [System.Windows.Forms.DialogResult]::Yes) {{
+    if ($RemoveData) {{
         Remove-Item $data -Recurse -Force
     }}
+    elseif (-not $KeepData) {{
+        Add-Type -AssemblyName System.Windows.Forms
+        $answer = [System.Windows.Forms.MessageBox]::Show(
+            'The application will be removed. Do you also want to permanently delete the local armory database, receipts and backups?`n`nChoose No to retain the data for recovery or lawful retention.',
+            'TOWEMS Armory Uninstall',
+            [System.Windows.Forms.MessageBoxButtons]::YesNo,
+            [System.Windows.Forms.MessageBoxIcon]::Warning
+        )
+        if ($answer -eq [System.Windows.Forms.DialogResult]::Yes) {{
+            Remove-Item $data -Recurse -Force
+        }}
+    }}
 }}
-$cleanup = "Start-Sleep -Seconds 2; Remove-Item -LiteralPath '$dir' -Recurse -Force"
-Start-Process -WindowStyle Hidden powershell.exe -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-Command',$cleanup
+$escapedDir = $dir.Replace("'", "''")
+$cleanupScript = "Start-Sleep -Seconds 2; Remove-Item -LiteralPath '$escapedDir' -Recurse -Force"
+$encodedCleanup = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($cleanupScript))
+Start-Process -WindowStyle Hidden powershell.exe -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-EncodedCommand',$encodedCleanup
 """
     path.write_text(script, encoding="utf-8-sig")
     return path
@@ -144,20 +156,21 @@ Start-Process -WindowStyle Hidden powershell.exe -ArgumentList '-NoProfile','-Ex
 def register_uninstall(install_dir: Path, target: Path, uninstaller: Path) -> None:
     key = winreg.CreateKey(winreg.HKEY_CURRENT_USER, UNINSTALL_KEY)
     values = {
-        "DisplayName": APP_NAME,
-        "DisplayVersion": APP_VERSION,
-        "Publisher": PUBLISHER,
-        "InstallLocation": str(install_dir),
-        "DisplayIcon": str(target),
+        "DisplayName": (winreg.REG_SZ, APP_NAME),
+        "DisplayVersion": (winreg.REG_SZ, APP_VERSION),
+        "Publisher": (winreg.REG_SZ, PUBLISHER),
+        "InstallLocation": (winreg.REG_SZ, str(install_dir)),
+        "DisplayIcon": (winreg.REG_SZ, str(target)),
         "UninstallString": (
-            f'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "{uninstaller}"'
+            winreg.REG_SZ,
+            f'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "{uninstaller}"',
         ),
-        "NoModify": 1,
-        "NoRepair": 1,
+        "NoModify": (winreg.REG_DWORD, 1),
+        "NoRepair": (winreg.REG_DWORD, 1),
     }
     with key:
-        for name, value in values.items():
-            winreg.SetValueEx(key, name, 0, winreg.REG_SZ, str(value))
+        for name, (kind, value) in values.items():
+            winreg.SetValueEx(key, name, 0, kind, value)
 
 
 def install_files(
@@ -263,6 +276,7 @@ class SetupWindow(tk.Tk):
         self.minsize(680, 580)
         self.configure(bg=BG)
         self.resizable(True, True)
+        self._install_queue: queue.Queue = queue.Queue()
         self._build()
         self._center()
 
@@ -453,21 +467,44 @@ class SetupWindow(tk.Tk):
         self.cancel_button.configure(state="disabled")
         self.status.set("Installing…")
         self.progress.start(12)
+        # Tk variables belong to the GUI thread. Read them before handing the
+        # actual file/shortcut/task work to the worker thread.
+        desktop_shortcut = self.desktop.get()
+        start_menu_shortcut = self.start_menu.get()
+        schedule = self.schedule.get()
 
         def worker():
             try:
                 target, warnings = install_files(
                     target_dir,
-                    desktop_shortcut=self.desktop.get(),
-                    start_menu=self.start_menu.get(),
-                    schedule=self.schedule.get(),
+                    desktop_shortcut=desktop_shortcut,
+                    start_menu=start_menu_shortcut,
+                    schedule=schedule,
                 )
             except Exception as exc:
-                self.after(0, lambda: self._failed(exc))
+                self._install_queue.put(("error", exc))
             else:
-                self.after(0, lambda: self._done(target, warnings))
+                self._install_queue.put(("done", (target, warnings)))
 
         threading.Thread(target=worker, daemon=True).start()
+        # Tk is not thread-safe: only this main-thread poll touches widgets.
+        self.after(100, self._poll_install)
+
+    def _poll_install(self):
+        try:
+            if not self.winfo_exists():
+                return
+        except tk.TclError:
+            return
+        try:
+            kind, payload = self._install_queue.get_nowait()
+        except queue.Empty:
+            self.after(100, self._poll_install)
+            return
+        if kind == "error":
+            self._failed(payload)
+        else:
+            self._done(*payload)
 
     def _failed(self, exc):
         self.progress.stop()

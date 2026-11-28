@@ -96,10 +96,21 @@ armory user, not as an administrator.
 
 Use **Settings → Apps → Installed apps → TOWEMS Armory → Uninstall**, or the
 Start Menu **Uninstall TOWEMS Armory** shortcut. The uninstaller removes the
-program files and shortcuts. It deliberately does not delete the local data
-folder, so armory records and backups remain available for lawful retention or
-recovery. Delete that folder separately only when the records have been
-archived/approved for destruction.
+program files, shortcuts, scheduled task and per-user Add/Remove Programs entry.
+It asks whether to delete the local data folder, so armory records and backups
+remain available for lawful retention or recovery unless explicitly removed.
+Delete that folder separately only when the records have been archived/approved
+for destruction.
+
+For scripted maintenance, the installed `uninstall.ps1` accepts:
+
+```text
+-KeepData    remove the application but retain the local armory data
+-RemoveData  remove the application and the local armory data
+```
+
+With neither switch it shows the normal retention prompt. Use `-RemoveData` only
+after the records have been archived or approved for destruction.
 
 ## Firewall and proxy
 
