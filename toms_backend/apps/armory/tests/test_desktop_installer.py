@@ -312,6 +312,44 @@ def test_only_an_administrator_can_decide(as_user, logistics, admin, installer_f
     assert approved.status_code == 200
 
 
+def test_approving_locks_only_the_installation_row(
+    as_user, logistics, admin, installer_file, monkeypatch
+):
+    """PostgreSQL refuses FOR UPDATE on the nullable side of an outer join.
+
+    ``redownload_requested_by`` is nullable, so the decision must lock only the
+    installation row instead of every table the query joins.
+    """
+    officer = as_user(logistics)
+    assert _download(officer).status_code == 200
+    assert (
+        officer.post(
+            REQUEST_URL, {"reason": "Replacement needed."}, format="json"
+        ).status_code
+        == 200
+    )
+    installation = ArmoryDesktopInstallation.objects.get()
+
+    calls: list[dict] = []
+    real = ArmoryDesktopInstallation.objects.select_for_update
+
+    def spy(*args, **kwargs):
+        calls.append(kwargs)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(
+        ArmoryDesktopInstallation.objects, "select_for_update", spy
+    )
+    approved = as_user(admin).post(
+        DECIDE_URL,
+        {"installation": installation.id, "approve": True},
+        format="json",
+    )
+
+    assert approved.status_code == 200, approved.content
+    assert calls == [{"of": ("self",)}]
+
+
 def test_an_administrator_cannot_approve_their_own_request(
     as_user, admin, unit, installer_file
 ):

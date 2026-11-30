@@ -665,8 +665,11 @@ def decide_redownload(
     note = str(note or "").strip()
 
     with transaction.atomic():
+        # ``redownload_requested_by`` is nullable, so joining it with
+        # ``select_related`` produces a LEFT OUTER JOIN. PostgreSQL refuses to
+        # lock the nullable side of an outer join, so lock only this row.
         installation = (
-            ArmoryDesktopInstallation.objects.select_for_update()
+            ArmoryDesktopInstallation.objects.select_for_update(of=("self",))
             .select_related("unit", "redownload_requested_by")
             .filter(pk=installation_id)
             .first()
