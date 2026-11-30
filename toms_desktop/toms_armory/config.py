@@ -16,7 +16,7 @@ APP_NAME = "TOWEMS Armory Management"
 APP_VERSION = "1.0.1"
 ORGANISATION = "Tactical Operations Wings"
 
-DEFAULT_API_BASE = "http://127.0.0.1:8000/api"
+DEFAULT_API_BASE = "https://mrm-system.online/api"
 DEFAULT_SESSION_MINUTES = 15
 DEFAULT_SYNC_WEEKDAY = 6  # Sunday (Monday is 0)
 DEFAULT_SYNC_HOUR = 23

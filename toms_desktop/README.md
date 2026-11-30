@@ -144,7 +144,7 @@ transaction against another unit.
 Configure the TOWEMS API address, for example:
 
 ```text
-https://towems.example.org/api
+https://mrm-system.online/api
 ```
 
 Use an account that can manage the armory. The first **SYNC NOW** asks for the

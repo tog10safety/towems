@@ -160,14 +160,12 @@ class EnrollmentDialog(QDialog):
                 wrap=True,
             )
         )
+        server = label(
+            f"Activation server: {config.DEFAULT_API_BASE}", "Muted", wrap=True
+        )
+        outer.addWidget(server)
         form = QFormLayout()
         form.setSpacing(10)
-        with db.session_scope() as session:
-            default_base = db.get_setting(
-                session, "api_base", config.DEFAULT_API_BASE
-            )
-        self.base = QLineEdit(default_base)
-        self.base.setPlaceholderText("https://towems.example/api")
         self.token = QLineEdit()
         self.token.setEchoMode(QLineEdit.Password)
         self.token.setPlaceholderText("Paste the one-time token")
@@ -178,7 +176,6 @@ class EnrollmentDialog(QDialog):
                 QLineEdit.Normal if checked else QLineEdit.Password
             )
         )
-        form.addRow("TOWEMS API", self.base)
         form.addRow("Activation token", self.token)
         outer.addLayout(form)
         outer.addWidget(show)
@@ -197,11 +194,8 @@ class EnrollmentDialog(QDialog):
         self.token.setFocus()
 
     def _activate(self) -> None:
-        base = self.base.text().strip().rstrip("/")
+        base = config.DEFAULT_API_BASE
         token = self.token.text().strip()
-        if not base:
-            QMessageBox.warning(self, "Activation", "Enter the TOWEMS API address.")
-            return
         if not token:
             QMessageBox.warning(self, "Activation", "Paste the activation token.")
             return

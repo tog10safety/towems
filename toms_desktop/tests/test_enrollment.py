@@ -2,7 +2,15 @@ from __future__ import annotations
 
 import pytest
 
-from toms_armory import api_client, db, services
+from toms_armory import api_client, config, db, services
+
+
+def test_fresh_install_uses_the_production_api_without_entry():
+    assert config.DEFAULT_API_BASE == "https://mrm-system.online/api"
+    assert (
+        api_client.validate_base_url(config.DEFAULT_API_BASE)
+        == "https://mrm-system.online/api"
+    )
 
 
 def test_a_fresh_install_requires_enrollment_until_the_token_is_recorded(database):
