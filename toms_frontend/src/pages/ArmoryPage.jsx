@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
+import { Link, useLocation } from "react-router-dom";
 import { api, qs } from "../api/client.js";
 import { useAuth } from "../auth/AuthContext.jsx";
 import SearchableSelect from "../components/SearchableSelect.jsx";
+import ArmoryDesktopPanel from "../components/ArmoryDesktopPanel.jsx";
 import {
   Badge,
   Button,
@@ -21,6 +23,7 @@ import {
 } from "../components/ui.jsx";
 import { useApi } from "../hooks/useApi.js";
 import { formatDate, formatDateTime, number, todayManila } from "../utils/format.js";
+import { refreshNotifications } from "../utils/notifications.js";
 
 const FIREARM_TYPES = [
   { value: "rifle", label: "Rifle" },
@@ -96,6 +99,9 @@ const EMPTY_FIREARM = {
   manufacturer: "",
   model: "",
   caliber: "",
+  basic_load_rounds: 0,
+  basic_load_magazines: 0,
+  basic_load_magazine_label: "",
   date_acquired: "",
   acquisition_reference: "",
   condition_status: "serviceable",
@@ -153,6 +159,45 @@ function personLabel(person) {
   return [person.rank, person.name].filter(Boolean).join(" ") || person.username;
 }
 
+function basicLoadText(firearm) {
+  if (!basicLoadConfigured(firearm)) return "Not configured";
+  const rounds = Number(firearm.basic_load_rounds) || 0;
+  const magazines = Number(firearm.basic_load_magazines) || 0;
+  const parts = [];
+  if (rounds) {
+    parts.push(
+      `${number(rounds)} rds${firearm.caliber ? ` ${firearm.caliber}` : ""}`
+    );
+  }
+  if (magazines) {
+    parts.push(
+      `${number(magazines)} ${firearm.basic_load_magazine_label || "Mags"}`
+    );
+  }
+  return parts.join(" · ") || "Not configured";
+}
+
+function basicLoadConfigured(firearm) {
+  if (!firearm) return false;
+  if (typeof firearm.basic_load_configured === "boolean") {
+    return firearm.basic_load_configured;
+  }
+  return (Number(firearm.basic_load_rounds) || 0) > 0;
+}
+
+async function downloadArmoryCard(personnelId, name) {
+  const response = await api.download(
+    `/armory/personnel/${personnelId}/armory-card/`
+  );
+  const safeName = String(name || "personnel")
+    .replace(/[^\w-]+/g, "_")
+    .replace(/^_+|_+$/g, "");
+  downloadBlob(
+    await response.blob(),
+    `TOWEMS-Armory-Card-${safeName || personnelId}.pdf`
+  );
+}
+
 function MissionOrderCell({ reference }) {
   return reference ? (
     <span>{reference}</span>
@@ -169,7 +214,11 @@ async function searchPersonnelOptions(query) {
   return (response.results ?? []).map((person) => ({
     value: person.id,
     label: personLabel(person),
-    hint: [person.serial_number, person.unit_acronym || person.unit_name]
+    hint: [
+      person.armory_id_number,
+      person.serial_number,
+      person.unit_acronym || person.unit_name,
+    ]
       .filter(Boolean)
       .join(" · "),
     person,
@@ -215,12 +264,20 @@ function Notice({ message }) {
 }
 
 export default function ArmoryPage() {
-  const { permissions } = useAuth();
+  const { user, permissions } = useAuth();
+  const location = useLocation();
   const canView = Boolean(permissions.can_view_armory);
   const canManage = Boolean(permissions.can_manage_armory);
-  const canProcess = Boolean(permissions.can_process_armory);
+  const isLogisticsOfficer = Boolean(
+    permissions.roles?.includes("logistics_officer")
+  );
+  const isAdministrator = Boolean(permissions.is_admin);
 
-  const [tab, setTab] = useState("overview");
+  // Notification links can open the Desktop App panel directly. The guard
+  // below falls back to the first permitted tab if this account cannot see it.
+  const [tab, setTab] = useState(
+    () => new URLSearchParams(window.location.search).get("tab") || "overview"
+  );
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
 
@@ -243,6 +300,7 @@ export default function ArmoryPage() {
   const [reportEnd, setReportEnd] = useState("");
 
   const [firearmForm, setFirearmForm] = useState(null);
+  const [firearmImportOpen, setFirearmImportOpen] = useState(false);
   const [firearmDetail, setFirearmDetail] = useState(null);
   const [inspectFor, setInspectFor] = useState(null);
   const [serialFor, setSerialFor] = useState(null);
@@ -251,12 +309,7 @@ export default function ArmoryPage() {
   const [ammoDetail, setAmmoDetail] = useState(null);
   const [adjustFor, setAdjustFor] = useState(null);
   const [assignmentOpen, setAssignmentOpen] = useState(false);
-  const [issueFor, setIssueFor] = useState(null);
-  const [returnFor, setReturnFor] = useState(null);
   const [txnDetail, setTxnDetail] = useState(null);
-
-  const [missionId, setMissionId] = useState("");
-  const [missionSearch, setMissionSearch] = useState("");
 
   const dashboard = useApi("/armory/dashboard/", { enabled: canView });
 
@@ -279,9 +332,6 @@ export default function ArmoryPage() {
   const ammunition = useApi(ammoPath, {
     enabled: canView,
     deps: [ammoSearch, ammoCondition],
-  });
-  const availableAmmo = useApi("/armory/ammunition/?available=1&page_size=200", {
-    enabled: canProcess,
   });
   // The designation picker must not inherit the register tab's search/type
   // filter. It asks for every stored, serviceable firearm in one call.
@@ -311,22 +361,8 @@ export default function ArmoryPage() {
     enabled: canView,
     deps: [txnSearch, txnType, txnStatus, txnStart, txnEnd],
   });
-  const openIssuances = useApi(
-    "/armory/transactions/?type=issuance&status=open&page_size=200",
-    { enabled: canProcess }
-  );
-
-  const missions = useApi(`/armory/missions/${qs({ search: missionSearch })}`, {
-    enabled: canProcess,
-    deps: [missionSearch],
-  });
-  const eligibility = useApi(`/armory/mission-eligibility/${qs({ mission: missionId })}`, {
-    enabled: canProcess,
-    deps: [missionId],
-  });
-
   const units = useApi("/units/?is_active=true&scope=mine&page_size=200", {
-    enabled: canProcess || canManage,
+    enabled: canManage,
   });
   const myArmory = useApi("/armory/my/");
 
@@ -334,36 +370,38 @@ export default function ArmoryPage() {
   const ammoRows = ammunition.data?.results ?? [];
   const assignmentRows = assignments.data?.results ?? [];
   const transactionRows = transactions.data?.results ?? [];
-  const missionRows = missions.data?.results ?? [];
   const unitRows = units.data?.results ?? [];
-  const availableAmmoRows = availableAmmo.data?.results ?? [];
   const assignableFirearms = assignmentFirearms.data?.results ?? [];
-  const openIssuanceRows = openIssuances.data?.results ?? [];
   const my = myArmory.data ?? { assignments: [], transactions: [], open_issues: [] };
 
   const tabs = useMemo(() => {
     if (!canView) return [{ value: "my", label: "My Armory" }];
-    const rows = [
+    return [
       { value: "overview", label: "Dashboard" },
       { value: "firearms", label: "Firearms" },
       { value: "ammunition", label: "Ammunition" },
       { value: "assignments", label: "Assignments" },
+      { value: "transactions", label: "Transactions" },
+      { value: "reports", label: "Reports" },
+      ...(isLogisticsOfficer || isAdministrator
+        ? [{ value: "desktop", label: "Desktop App" }]
+        : []),
+      { value: "my", label: "My Armory" },
     ];
-    if (canProcess) {
-      rows.push({ value: "issue", label: "Issue Firearms" });
-      rows.push({ value: "returns", label: "Returns" });
-    }
-    rows.push({ value: "transactions", label: "Transactions" });
-    rows.push({ value: "reports", label: "Reports" });
-    rows.push({ value: "my", label: "My Armory" });
-    return rows;
-  }, [canView, canProcess]);
+  }, [canView, isLogisticsOfficer, isAdministrator]);
 
   useEffect(() => {
     if (!tabs.some((row) => row.value === tab)) {
       setTab(tabs[0].value);
     }
   }, [tab, tabs]);
+
+  // A notification can land on Armory Management while it is already open;
+  // the query changes but the component does not remount, so follow it here.
+  useEffect(() => {
+    const requested = new URLSearchParams(location.search).get("tab");
+    if (requested) setTab(requested);
+  }, [location.key]);
 
   function refreshAll() {
     if (canView) {
@@ -373,12 +411,6 @@ export default function ArmoryPage() {
       assignments.reload();
       transactions.reload();
     }
-    if (canProcess) {
-      availableAmmo.reload();
-      openIssuances.reload();
-      missions.reload();
-      eligibility.reload();
-    }
     if (canManage) assignmentFirearms.reload();
     myArmory.reload();
   }
@@ -387,6 +419,19 @@ export default function ArmoryPage() {
     setError("");
     setNotice(message);
     refreshAll();
+  }
+
+  async function openArmoryCard(row) {
+    setError("");
+    try {
+      await downloadArmoryCard(
+        row.user,
+        [row.rank, row.personnel_name].filter(Boolean).join("-")
+      );
+      setNotice("Two-sided CR80 armory card generated for printing.");
+    } catch (err) {
+      setError(err.message || "Unable to generate the armory card.");
+    }
   }
 
   const busyCount =
@@ -401,8 +446,9 @@ export default function ArmoryPage() {
         <div>
           <h1>Armory Management</h1>
           <p>
-            Firearm and ammunition accountability, personnel designations, issuance
-            and deposits — with Mission Order linking when a withdrawal supports a mission.
+            Firearm and ammunition inventory, personnel designations and accountability
+            history. All firearm withdrawals and deposits are recorded in TOWEMS Armory
+            Desktop and synchronize back to this register.
           </p>
         </div>
         <div className="btn-row">
@@ -410,11 +456,6 @@ export default function ArmoryPage() {
           <Button variant="ghost" onClick={refreshAll}>
             Refresh
           </Button>
-          {canManage && tab === "firearms" && (
-            <Button onClick={() => setFirearmForm({ ...EMPTY_FIREARM })}>
-              Register firearm
-            </Button>
-          )}
           {canManage && tab === "ammunition" && (
             <Button onClick={() => setAmmoForm({ ...EMPTY_AMMUNITION })}>
               Register ammunition lot
@@ -461,6 +502,13 @@ export default function ArmoryPage() {
           canManage={canManage}
           onOpen={setFirearmDetail}
           onRegister={() => setFirearmForm({ ...EMPTY_FIREARM })}
+          onImport={() => setFirearmImportOpen(true)}
+          onTemplate={() =>
+            downloadApiFile(
+              "/armory/firearms/import-template/",
+              "TOWEMS-armory-firearm-import-template.xlsx"
+            ).catch((err) => setError(err.message))
+          }
           onDownload={() =>
             downloadApiFile(
               "/armory/reports/firearms/?export=xlsx",
@@ -504,6 +552,7 @@ export default function ArmoryPage() {
           setActive={setAssignmentActive}
           canManage={canManage}
           onDesignate={() => setAssignmentOpen(true)}
+          onCard={openArmoryCard}
           onRelease={async (row) => {
             const reason = window.prompt(
               `Release ${row.firearm?.firearm_id} from ${row.personnel_name}? Enter the reason for the audit trail.`,
@@ -517,30 +566,6 @@ export default function ArmoryPage() {
               setError(err.message);
             }
           }}
-        />
-      )}
-
-      {tab === "issue" && canProcess && (
-        <IssueTab
-          missions={missionRows}
-          missionSearch={missionSearch}
-          setMissionSearch={setMissionSearch}
-          missionId={missionId}
-          setMissionId={setMissionId}
-          eligibility={eligibility}
-          onIssue={setIssueFor}
-          loading={missions.loading}
-          error={missions.error}
-        />
-      )}
-
-      {tab === "returns" && canProcess && (
-        <ReturnsTab
-          rows={openIssuanceRows}
-          loading={openIssuances.loading}
-          error={openIssuances.error}
-          onReturn={setReturnFor}
-          onOpen={setTxnDetail}
         />
       )}
 
@@ -574,17 +599,39 @@ export default function ArmoryPage() {
         />
       )}
 
+      {tab === "desktop" && (isLogisticsOfficer || isAdministrator) && (
+        <ArmoryDesktopPanel
+          isLogisticsOfficer={isLogisticsOfficer}
+          isAdministrator={isAdministrator}
+          currentUserId={user?.id}
+        />
+      )}
+
       {tab === "my" && (
         <MyArmoryTab
           data={my}
           loading={myArmory.loading}
           error={myArmory.error}
           onReload={myArmory.reload}
+          onNotice={finished}
           onOpenTransaction={setTxnDetail}
+          onCard={openArmoryCard}
         />
       )}
 
       {/* ----------------------------- modal layer ----------------------------- */}
+
+      {firearmImportOpen && (
+        <FirearmImportModal
+          onClose={() => setFirearmImportOpen(false)}
+          onImported={(count) => {
+            setFirearmImportOpen(false);
+            finished(
+              `${count} firearm${count === 1 ? "" : "s"} imported from Excel.`
+            );
+          }}
+        />
+      )}
 
       {firearmForm && (
         <FirearmFormModal
@@ -707,33 +754,10 @@ export default function ArmoryPage() {
           onClose={() => setAssignmentOpen(false)}
           onSaved={() => {
             setAssignmentOpen(false);
-            finished("Designated firearms recorded; previous assignments were closed, not erased.");
-          }}
-        />
-      )}
-
-      {issueFor && (
-        <IssueModal
-          mission={eligibility.data?.mission}
-          person={issueFor}
-          ammoLots={availableAmmoRows}
-          onClose={() => setIssueFor(null)}
-          onSaved={(txn) => {
-            setIssueFor(null);
-            setTxnDetail(txn);
-            finished(`Issuance ${txn.reference_number} recorded. Firearm custody and ammunition stock were updated.`);
-          }}
-        />
-      )}
-
-      {returnFor && (
-        <ReturnModal
-          issuance={returnFor}
-          onClose={() => setReturnFor(null)}
-          onSaved={(txn) => {
-            setReturnFor(null);
-            setTxnDetail(txn);
-            finished(`Deposit ${txn.reference_number} recorded against ${txn.return_of_reference || "the original issue"}.`);
+            finished(
+              "Designated firearms recorded; previous assignments were closed, not erased. " +
+              "The person's Armory ID card is available from the assignments register."
+            );
           }}
         />
       )}
@@ -863,13 +887,26 @@ function FirearmsTab({
   canManage,
   onOpen,
   onRegister,
+  onImport,
+  onTemplate,
   onDownload,
 }) {
+  const blockedCount = rows.filter((row) => !basicLoadConfigured(row)).length;
   return (
     <Card
       title="Firearm register"
       actions={
         <div className="btn-row">
+          {canManage && (
+            <>
+              <Button variant="ghost" size="sm" onClick={onTemplate}>
+                Download template
+              </Button>
+              <Button variant="ghost" size="sm" onClick={onImport}>
+                Import from Excel
+              </Button>
+            </>
+          )}
           <Button variant="ghost" size="sm" onClick={onDownload}>
             Export Excel
           </Button>
@@ -896,6 +933,12 @@ function FirearmsTab({
         </Select>
       </div>
       <ErrorBanner message={error} />
+      {blockedCount > 0 && (
+        <div className="alert alert-warning">
+          {number(blockedCount)} firearm(s) have no basic ammunition load configured and
+          cannot be designated or issued. Edit each firearm to set its basic load before use.
+        </div>
+      )}
       {loading && !rows.length ? (
         <Loading label="Loading firearms…" />
       ) : (
@@ -914,6 +957,16 @@ function FirearmsTab({
               render: (row) => [row.manufacturer, row.model].filter(Boolean).join(" ") || "—",
             },
             { key: "caliber", label: "Caliber" },
+            {
+              key: "basic_load",
+              label: "Basic ammunition load",
+              render: (row) =>
+                basicLoadConfigured(row) ? (
+                  basicLoadText(row)
+                ) : (
+                  <Badge tone="danger">Blocked — not configured</Badge>
+                ),
+            },
             {
               key: "condition_status",
               label: "Condition",
@@ -1016,6 +1069,7 @@ function AssignmentsTab({
   canManage,
   onDesignate,
   onRelease,
+  onCard,
 }) {
   return (
     <Card
@@ -1058,6 +1112,11 @@ function AssignmentsTab({
               ),
             },
             { key: "type_label", label: "Designation" },
+            {
+              key: "armory_id_number",
+              label: "Armory ID",
+              render: (row) => row.armory_id_number || "Pending sync",
+            },
             { key: "firearm_id", label: "Firearm ID", render: (row) => row.firearm?.firearm_id || "—" },
             { key: "butt_number", label: "Butt No.", render: (row) => row.firearm?.butt_number || "—" },
             { key: "serial_number", label: "Serial No.", render: (row) => row.firearm?.serial_number || "—" },
@@ -1070,16 +1129,49 @@ function AssignmentsTab({
                   .join(" · ") || "—",
             },
             { key: "is_active", label: "Status", render: (row) => <Badge tone={row.is_active ? "success" : "muted"}>{row.is_active ? "Active" : "Released"}</Badge> },
+            {
+              key: "acknowledged_at",
+              label: "Card signature",
+              render: (row) =>
+                row.acknowledged_at ? (
+                  <Badge tone="success">Signed</Badge>
+                ) : row.is_active ? (
+                  <Badge tone="warning">Pending</Badge>
+                ) : (
+                  "—"
+                ),
+            },
             { key: "assigned_at", label: "Assigned", render: (row) => formatDateTime(row.assigned_at) },
             { key: "released_at", label: "Released", render: (row) => (row.released_at ? formatDateTime(row.released_at) : "—") },
             {
               key: "actions",
               label: "",
               render: (row) =>
-                canManage && row.is_active ? (
-                  <Button variant="ghost" size="sm" onClick={(event) => { event.stopPropagation(); onRelease(row); }}>
-                    Release
-                  </Button>
+                row.is_active ? (
+                  <div className="btn-row">
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        onCard(row);
+                      }}
+                    >
+                      Armory ID card
+                    </Button>
+                    {canManage && (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          onRelease(row);
+                        }}
+                      >
+                        Release
+                      </Button>
+                    )}
+                  </div>
                 ) : null,
             },
           ]}
@@ -1087,210 +1179,6 @@ function AssignmentsTab({
       )}
       <p className="hint" style={{ marginTop: 12 }}>
         {count} designation record(s). A firearm remains physically stored in the armory while designated; designation is not a mission withdrawal.
-      </p>
-    </Card>
-  );
-}
-
-/* ------------------------------------------------------------------------- */
-/* Mission issue and return                                                   */
-/* ------------------------------------------------------------------------- */
-
-function IssueTab({
-  missions,
-  missionSearch,
-  setMissionSearch,
-  missionId,
-  setMissionId,
-  eligibility,
-  onIssue,
-  loading,
-  error,
-}) {
-  const data = eligibility.data;
-  const mission = data?.mission ?? null;
-
-  const columns = [
-    {
-      key: "personnel",
-      label: "Personnel",
-      render: (row) => (
-        <span>
-          <strong>{[row.rank, row.name].filter(Boolean).join(" ")}</strong>
-          <span className="armory-subline">{row.serial_number || "No service number"} · {row.branch_of_service || "No BOS"} · {row.unit || "No unit"}</span>
-        </span>
-      ),
-    },
-    ...(mission ? [{ key: "mission_role", label: "Mission role" }] : []),
-    {
-      key: "rifle",
-      label: "Designated rifle",
-      render: (row) => <DesignatedWeapon weapon={row.rifle} />,
-    },
-    {
-      key: "pistol",
-      label: "Designated pistol",
-      render: (row) => <DesignatedWeapon weapon={row.pistol} />,
-    },
-    {
-      key: "ready",
-      label: "Eligibility",
-      render: (row) => (
-        <span>
-          <Badge tone={row.ready ? "success" : "danger"}>{row.ready ? "Ready" : "Blocked"}</Badge>
-          {row.blockers?.length > 0 && <span className="armory-subline">{row.blockers.join(" ")}</span>}
-        </span>
-      ),
-    },
-    {
-      key: "actions",
-      label: "",
-      render: (row) =>
-        row.ready && data?.order_approved ? (
-          <Button size="sm" onClick={() => onIssue(row)}>Issue</Button>
-        ) : null,
-    },
-  ];
-
-  return (
-    <>
-      <Card title="1 · Mission Order (optional)">
-        <div className="armory-filters">
-          <Input
-            value={missionSearch}
-            onChange={(event) => setMissionSearch(event.target.value)}
-            placeholder="Search mission number, title or location…"
-            aria-label="Search approved missions"
-          />
-          <Select
-            value={missionId}
-            onChange={(event) => setMissionId(event.target.value)}
-            aria-label="Approved Mission Order"
-          >
-            <option value="">No Mission Order — standalone issue</option>
-            {missions.map((missionRow) => (
-              <option key={missionRow.id} value={missionRow.id}>
-                {missionRow.mission_number} — {missionRow.title} ({missionRow.unit_acronym || missionRow.category_label})
-              </option>
-            ))}
-          </Select>
-        </div>
-        <ErrorBanner message={error} />
-        {loading && <Loading label="Loading Mission Orders…" />}
-        <p className="hint">
-          Link an approved, signed Mission Order when the withdrawal supports a mission.
-          Leave it unlinked for a standalone armory issue. When a Mission Order is linked,
-          only personnel included in it can withdraw against that order.
-        </p>
-      </Card>
-
-      {eligibility.error && <ErrorBanner message={eligibility.error} />}
-      {eligibility.loading && <Loading label="Checking designated firearms and eligibility…" />}
-
-      {data && (
-        <>
-          <Card
-            title={
-              mission
-                ? `2 · Personnel included in ${mission.mission_number}`
-                : "2 · Personnel with designated firearms"
-            }
-            actions={
-              <Badge tone={data.order_approved ? "success" : "danger"}>
-                {mission
-                  ? data.order_approved
-                    ? "Mission Order approved"
-                    : "Withdrawal blocked"
-                  : "Standalone issue"}
-              </Badge>
-            }
-          >
-            {data.order_error && <div className="alert alert-danger">{data.order_error}</div>}
-            <Table
-              rows={data.personnel ?? []}
-              rowKey="personnel"
-              empty={
-                mission
-                  ? "No active personnel are listed in this Mission Order."
-                  : "No personnel in your scope have designated firearms."
-              }
-              columns={columns}
-            />
-          </Card>
-          <div className="alert alert-warning">
-            Both the Firearm ID and Butt Number must be physically verified for every weapon.
-            All designated firearms must be accounted for before release; ammunition is optional
-            but is deducted from the lot balance when entered.
-          </div>
-        </>
-      )}
-    </>
-  );
-}
-
-function DesignatedWeapon({ weapon }) {
-  if (!weapon) return <span className="armory-subline">Not designated</span>;
-  return (
-    <span>
-      <strong>{weapon.firearm_id}</strong>
-      <span className="armory-subline">
-        Butt {weapon.butt_number} · SN {weapon.serial_number} · {[weapon.make, weapon.model].filter(Boolean).join(" ")}
-      </span>
-      <Badge tone={weapon.available ? "success" : "danger"}>{weapon.custody_label}</Badge>
-    </span>
-  );
-}
-
-function ReturnsTab({ rows, loading, error, onReturn, onOpen }) {
-  return (
-    <Card title="Open issues awaiting deposit">
-      <ErrorBanner message={error} />
-      {loading && !rows.length ? (
-        <Loading label="Loading open issues…" />
-      ) : (
-        <Table
-          rows={rows}
-          onRowClick={onOpen}
-          empty="No firearms are currently out of the armory."
-          columns={[
-            { key: "reference_number", label: "Issue reference" },
-            {
-              key: "mission_order_reference",
-              label: "Mission Order",
-              render: (row) => <MissionOrderCell reference={row.mission_order_reference} />,
-            },
-            {
-              key: "personnel",
-              label: "Personnel",
-              render: (row) => (
-                <span>
-                  <strong>{row.personnel_name || row.personnel_display}</strong>
-                  <span className="armory-subline">{[row.rank, row.branch_of_service, row.unit_acronym].filter(Boolean).join(" · ")}</span>
-                </span>
-              ),
-            },
-            {
-              key: "lines",
-              label: "Outstanding items",
-              render: (row) => <LineSummary lines={row.lines} />,
-            },
-            { key: "releasing_armorer_name", label: "Released by" },
-            { key: "transaction_at", label: "Issued", render: (row) => formatDateTime(row.transaction_at) },
-            {
-              key: "actions",
-              label: "",
-              render: (row) => (
-                <Button size="sm" onClick={(event) => { event.stopPropagation(); onReturn(row); }}>
-                  Receive return
-                </Button>
-              ),
-            },
-          ]}
-        />
-      )}
-      <p className="hint" style={{ marginTop: 12 }}>
-        A return must link to its original issue, verify both identifiers for every firearm and
-        reconcile the remaining ammunition.
       </p>
     </Card>
   );
@@ -1452,11 +1340,119 @@ function ReportsTab({ start, setStart, end, setEnd, setError }) {
 /* My armory                                                                  */
 /* ------------------------------------------------------------------------- */
 
-function MyArmoryTab({ data, loading, error, onReload, onOpenTransaction }) {
+function DesignationAcknowledgement({
+  assignments,
+  hasSignature,
+  signatureUrl,
+  onAcknowledged,
+  onNotice,
+}) {
+  const pending = (assignments ?? []).filter((row) => !row.acknowledged_at);
+  const [confirmed, setConfirmed] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  if (!pending.length) return null;
+
+  async function acknowledge() {
+    if (!confirmed || busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      const result = await api.post("/armory/assignments/acknowledge/", {
+        acknowledged: true,
+      });
+      onNotice?.(
+        `Designation acknowledged and armory card signed for ${result.acknowledged} firearm(s).`
+      );
+      onAcknowledged?.();
+      refreshNotifications();
+    } catch (err) {
+      setError(err.message || "Unable to acknowledge the designation.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Card title="Armory card acknowledgement">
+      <p className="hint" style={{ marginTop: 0 }}>
+        The armory has designated the firearm(s) below to you. Review the
+        designation, then confirm that you concur and have signed your armory
+        card. Signing freezes the signature currently on your profile onto the
+        card.
+      </p>
+      <ul className="armory-ack-list">
+        {pending.map((row) => (
+          <li key={row.id}>
+            <strong>{row.type_label}</strong> {row.firearm?.firearm_id}
+            {row.firearm?.butt_number ? ` · Butt ${row.firearm.butt_number}` : ""}
+            {row.firearm?.serial_number ? ` · SN ${row.firearm.serial_number}` : ""}
+          </li>
+        ))}
+      </ul>
+      <ErrorText message={error} />
+      {hasSignature ? (
+        <div className="signature-box">
+          <img src={signatureUrl} alt="Your signature on file" />
+        </div>
+      ) : (
+        <div className="alert alert-warning">
+          <span>
+            Upload your signature before signing the armory card.{" "}
+            <Link to="/profile#signature">Upload your signature</Link>.
+          </span>
+        </div>
+      )}
+      <label
+        style={{
+          display: "flex",
+          gap: 8,
+          alignItems: "flex-start",
+          margin: "10px 0 14px",
+        }}
+      >
+        <input
+          type="checkbox"
+          checked={confirmed}
+          onChange={(event) => setConfirmed(event.target.checked)}
+          disabled={!hasSignature || busy}
+        />
+        <span>
+          I concur with this designation and confirm that I have signed the
+          armory card.
+        </span>
+      </label>
+      <Button
+        onClick={acknowledge}
+        disabled={!hasSignature || !confirmed || busy}
+      >
+        {busy ? "Signing…" : "Acknowledge and sign armory card"}
+      </Button>
+    </Card>
+  );
+}
+
+function MyArmoryTab({
+  data,
+  loading,
+  error,
+  onReload,
+  onNotice,
+  onOpenTransaction,
+  onCard,
+}) {
   if (loading && !data) return <Loading label="Loading your armory record…" />;
   return (
     <>
       <ErrorBanner message={error} onRetry={onReload} />
+      <DesignationAcknowledgement
+        assignments={data.assignments}
+        hasSignature={data.has_signature}
+        signatureUrl={data.signature_url}
+        onAcknowledged={onReload}
+        onNotice={onNotice}
+      />
       <Card title="My designated firearms">
         {data.assignments?.length ? (
           <div className="grid grid-2 armory-my-grid">
@@ -1464,17 +1460,32 @@ function MyArmoryTab({ data, loading, error, onReload, onOpenTransaction }) {
               <div className="armory-weapon-card" key={row.id}>
                 <div className="armory-weapon-head">
                   <Badge tone="info">{row.type_label}</Badge>
+                  <Badge tone={row.acknowledged_at ? "success" : "warning"}>
+                    {row.acknowledged_at ? "Card signed" : "Signature pending"}
+                  </Badge>
                   <span className="armory-subline">Designated {formatDate(row.assigned_at)}</span>
                 </div>
                 <strong className="armory-weapon-id">{row.firearm?.firearm_id}</strong>
                 <dl className="armory-key-values">
+                  <div><dt>Armory ID</dt><dd>{row.armory_id_number || "—"}</dd></div>
                   <div><dt>Butt number</dt><dd>{row.firearm?.butt_number}</dd></div>
                   <div><dt>Serial number</dt><dd>{row.firearm?.serial_number}</dd></div>
                   <div><dt>Make / model</dt><dd>{[row.firearm?.manufacturer, row.firearm?.model].filter(Boolean).join(" ") || "—"}</dd></div>
                   <div><dt>Caliber</dt><dd>{row.firearm?.caliber || "—"}</dd></div>
+                  <div><dt>Basic load</dt><dd>{basicLoadText(row.firearm)}</dd></div>
                   <div><dt>Location</dt><dd>{row.firearm?.storage_location}</dd></div>
                   <div><dt>Custody</dt><dd><Badge tone={firearmStatusTone(row.firearm ?? {})}>{row.firearm?.custody_label}</Badge></dd></div>
+                  <div><dt>Card signature</dt><dd>{row.acknowledged_at ? `Signed ${formatDate(row.acknowledged_at)}` : "Pending acknowledgement"}</dd></div>
                 </dl>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => onCard(row)}
+                >
+                  {row.acknowledged_at
+                    ? "Download signed Armory ID card"
+                    : "Download Armory ID card"}
+                </Button>
               </div>
             ))}
           </div>
@@ -1520,12 +1531,120 @@ function MyArmoryTab({ data, loading, error, onReload, onOpenTransaction }) {
 /* Firearm modals                                                             */
 /* ------------------------------------------------------------------------- */
 
+function FirearmImportModal({ onClose, onImported }) {
+  const [file, setFile] = useState(null);
+  const [downloading, setDownloading] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState("");
+  const [errors, setErrors] = useState([]);
+
+  async function downloadTemplate() {
+    setDownloading(true);
+    setFailure("");
+    try {
+      await downloadApiFile(
+        "/armory/firearms/import-template/",
+        "TOWEMS-armory-firearm-import-template.xlsx"
+      );
+    } catch (err) {
+      setFailure(err.message || "Unable to download the Excel template.");
+    } finally {
+      setDownloading(false);
+    }
+  }
+
+  async function submit(event) {
+    event.preventDefault();
+    if (!file) return;
+    setBusy(true);
+    setFailure("");
+    setErrors([]);
+    try {
+      const body = new FormData();
+      body.append("file", file);
+      const result = await api.upload("/armory/firearms/import/", body);
+      onImported(result.created ?? 0);
+    } catch (err) {
+      setFailure(err.message || "The workbook could not be imported.");
+      setErrors(Array.isArray(err.payload?.errors) ? err.payload.errors : []);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal
+      title="Import firearms from Excel"
+      onClose={onClose}
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose} type="button">
+            Cancel
+          </Button>
+          <Button type="submit" form="firearm-import-form" disabled={busy || !file}>
+            {busy ? "Importing…" : "Import workbook"}
+          </Button>
+        </>
+      }
+    >
+      <form id="firearm-import-form" onSubmit={submit}>
+        <ErrorBanner message={failure} />
+        <p>
+          Download the template first, fill in the <strong>Firearms</strong> sheet,
+          then upload it here. Serial numbers must be unique across every firearm
+          type and unit. A workbook containing any duplicate or invalid row imports
+          nothing.
+        </p>
+        <div className="btn-row" style={{ margin: "10px 0 14px" }}>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={downloadTemplate}
+            disabled={downloading}
+          >
+            {downloading ? "Preparing…" : "Download Excel template"}
+          </Button>
+        </div>
+        <Field label="Excel workbook" required>
+          <Input
+            type="file"
+            accept=".xlsx"
+            onChange={(event) => setFile(event.target.files?.[0] ?? null)}
+          />
+        </Field>
+        <p className="hint">
+          Up to 1,000 firearms and 5 MB. Firearm IDs are generated from serial
+          numbers; existing serial numbers are reported instead of duplicated.
+        </p>
+        {errors.length > 0 && (
+          <div className="alert alert-danger" style={{ marginTop: 12 }}>
+            <strong>Nothing was imported. Fix these rows:</strong>
+            <ul>
+              {errors.slice(0, 30).map((row, index) => (
+                <li key={`${row.row}-${row.field}-${index}`}>
+                  Row {row.row || "—"} · {row.field}: {row.message}
+                </li>
+              ))}
+            </ul>
+            {errors.length > 30 && (
+              <p>Showing the first 30 of {errors.length} issues.</p>
+            )}
+          </div>
+        )}
+      </form>
+    </Modal>
+  );
+}
+
 function FirearmFormModal({ firearm, units, onClose, onSaved }) {
   const editing = Boolean(firearm.id);
   const [form, setForm] = useState({
     ...EMPTY_FIREARM,
-    assigned_unit: units[0]?.id ?? "",
     ...firearm,
+    basic_load_rounds: firearm.basic_load_rounds ?? 0,
+    basic_load_magazines: firearm.basic_load_magazines ?? 0,
+    basic_load_magazine_label: firearm.basic_load_magazine_label ?? "",
     date_acquired: firearm.date_acquired ?? "",
     date_last_inspected: firearm.date_last_inspected ?? "",
     assigned_unit: firearm.assigned_unit ?? units[0]?.id ?? "",
@@ -1551,6 +1670,9 @@ function FirearmFormModal({ firearm, units, onClose, onSaved }) {
       manufacturer: form.manufacturer,
       model: form.model,
       caliber: form.caliber,
+      basic_load_rounds: Number(form.basic_load_rounds) || 0,
+      basic_load_magazines: Number(form.basic_load_magazines) || 0,
+      basic_load_magazine_label: form.basic_load_magazine_label.trim(),
       date_acquired: form.date_acquired,
       acquisition_reference: form.acquisition_reference,
       condition_status: form.condition_status,
@@ -1559,6 +1681,9 @@ function FirearmFormModal({ firearm, units, onClose, onSaved }) {
       date_last_inspected: form.date_last_inspected,
       remarks: form.remarks,
     });
+    // `withoutEmpty` keeps numeric zero but drops an intentionally cleared
+    // label. Send the label explicitly so emptying it persists.
+    payload.basic_load_magazine_label = form.basic_load_magazine_label.trim();
     try {
       if (editing) {
         delete payload.serial_number;
@@ -1608,8 +1733,30 @@ function FirearmFormModal({ firearm, units, onClose, onSaved }) {
           <Field label="Model" error={fieldError(errors, "model")}>
             <Input value={form.model} onChange={(event) => set("model", event.target.value)} />
           </Field>
-          <Field label="Caliber" error={fieldError(errors, "caliber")}>
+          <Field label="Caliber" error={fieldError(errors, "caliber")} hint="The basic-load ammunition is matched to this caliber.">
             <Input value={form.caliber} onChange={(event) => set("caliber", event.target.value)} />
+          </Field>
+          <Field label="Basic load — rounds" error={fieldError(errors, "basic_load_rounds")} hint="Required before designation or issue. A zero value leaves this firearm blocked; e.g. 180.">
+            <Input
+              type="number"
+              min="0"
+              value={form.basic_load_rounds}
+              onChange={(event) => set("basic_load_rounds", event.target.value)}
+            />
+          </Field>
+          <Field label="Basic load — magazines" error={fieldError(errors, "basic_load_magazines")} hint="Pre-filled magazine count, e.g. 6.">
+            <Input
+              type="number"
+              min="0"
+              value={form.basic_load_magazines}
+              onChange={(event) => set("basic_load_magazines", event.target.value)}
+            />
+          </Field>
+          <Field label="Magazine description" error={fieldError(errors, "basic_load_magazine_label")} hint="Printed on the card, e.g. Long Mag or Mags.">
+            <Input
+              value={form.basic_load_magazine_label}
+              onChange={(event) => set("basic_load_magazine_label", event.target.value)}
+            />
           </Field>
           <Field label="Date acquired" error={fieldError(errors, "date_acquired")}>
             <Input type="date" value={form.date_acquired} onChange={(event) => set("date_acquired", event.target.value)} />
@@ -1675,6 +1822,16 @@ function FirearmDetailModal({ firearm, canManage, onClose, onEdit, onInspect, on
         <div className="detail"><dt>Make</dt><dd>{firearm.manufacturer || "—"}</dd></div>
         <div className="detail"><dt>Model</dt><dd>{firearm.model || "—"}</dd></div>
         <div className="detail"><dt>Caliber</dt><dd>{firearm.caliber || "—"}</dd></div>
+        <div className="detail">
+          <dt>Basic ammunition load</dt>
+          <dd>
+            {basicLoadConfigured(firearm) ? (
+              basicLoadText(firearm)
+            ) : (
+              <Badge tone="danger">Blocked — basic load not configured</Badge>
+            )}
+          </dd>
+        </div>
         <div className="detail"><dt>Date acquired</dt><dd>{formatDate(firearm.date_acquired)}</dd></div>
         <div className="detail"><dt>Acquisition reference</dt><dd>{firearm.acquisition_reference || "—"}</dd></div>
         <div className="detail"><dt>Condition</dt><dd><StatusBadge status={firearm.condition_status} /></dd></div>
@@ -1889,7 +2046,6 @@ function AmmunitionFormModal({ ammunition, units, onClose, onSaved }) {
   );
   const [form, setForm] = useState({
     ...EMPTY_AMMUNITION,
-    owning_unit: units[0]?.id ?? "",
     ...ammunition,
     owning_unit: ammunition.owning_unit ?? units[0]?.id ?? "",
     quantity_received: ammunition.quantity_received ?? 0,
@@ -2131,24 +2287,52 @@ function AssignmentModal({ firearms, onClose, onSaved }) {
     () =>
       firearms
         .filter((row) => row.firearm_type === "rifle" && row.custody_status === "stored" && row.condition_status === "serviceable")
-        .map((row) => ({
-          value: row.firearm_id,
-          label: `${row.firearm_id} · Butt ${row.butt_number}`,
-          hint: [row.manufacturer, row.model, row.caliber].filter(Boolean).join(" · "),
-        })),
+        .map((row) => {
+          const blocked = !basicLoadConfigured(row);
+          return {
+            value: row.firearm_id,
+            label: `${row.firearm_id} · Butt ${row.butt_number}${blocked ? " — BLOCKED" : ""}`,
+            hint: [
+              row.manufacturer,
+              row.model,
+              row.caliber,
+              blocked ? "Basic load not configured" : `Basic load: ${basicLoadText(row)}`,
+            ]
+              .filter(Boolean)
+              .join(" · "),
+            disabled: blocked,
+          };
+        }),
     [firearms]
   );
   const pistolOptions = useMemo(
     () =>
       firearms
         .filter((row) => row.firearm_type === "pistol" && row.custody_status === "stored" && row.condition_status === "serviceable")
-        .map((row) => ({
-          value: row.firearm_id,
-          label: `${row.firearm_id} · Butt ${row.butt_number}`,
-          hint: [row.manufacturer, row.model, row.caliber].filter(Boolean).join(" · "),
-        })),
+        .map((row) => {
+          const blocked = !basicLoadConfigured(row);
+          return {
+            value: row.firearm_id,
+            label: `${row.firearm_id} · Butt ${row.butt_number}${blocked ? " — BLOCKED" : ""}`,
+            hint: [
+              row.manufacturer,
+              row.model,
+              row.caliber,
+              blocked ? "Basic load not configured" : `Basic load: ${basicLoadText(row)}`,
+            ]
+              .filter(Boolean)
+              .join(" · "),
+            disabled: blocked,
+          };
+        }),
     [firearms]
   );
+  const blockedSelection = [rifleId, pistolId].some((value) => {
+    if (!value) return false;
+    return [...rifleOptions, ...pistolOptions].some(
+      (option) => option.disabled && String(option.value) === String(value)
+    );
+  });
 
   useEffect(() => {
     if (!selectedPerson) return;
@@ -2184,13 +2368,19 @@ function AssignmentModal({ firearms, onClose, onSaved }) {
       footer={
         <div className="btn-row">
           <Button variant="ghost" onClick={onClose} disabled={busy}>Cancel</Button>
-          <Button onClick={submit} disabled={busy || !personnelId || (!rifleId && !pistolId)}>
+          <Button onClick={submit} disabled={busy || !personnelId || (!rifleId && !pistolId) || blockedSelection}>
             {busy ? "Saving…" : "Save designation"}
           </Button>
         </div>
       }
     >
       <ErrorText message={error} />
+      {blockedSelection && (
+        <div className="alert alert-danger">
+          A selected firearm has no basic ammunition load configured. Configure it in the
+          firearm register before saving this designation.
+        </div>
+      )}
       <div className="alert alert-warning">
         A designation is accountability only. The firearm stays in the armory until a separate
         armory issue authorises its release.
@@ -2241,437 +2431,6 @@ function AssignmentModal({ firearms, onClose, onSaved }) {
       <Field label="Reassignment notes">
         <Textarea value={notes} onChange={(event) => setNotes(event.target.value)} placeholder="Reason for the designation or reassignment…" />
       </Field>
-    </Modal>
-  );
-}
-
-/* ------------------------------------------------------------------------- */
-/* Issue modal                                                                */
-/* ------------------------------------------------------------------------- */
-
-function IssueModal({ mission, person, ammoLots, onClose, onSaved }) {
-  const [firearms, setFirearms] = useState(() =>
-    ["rifle", "pistol"]
-      .map((type) => ({ type, weapon: person[type] }))
-      .filter((row) => row.weapon)
-      .map(({ type, weapon }) => ({
-        type,
-        firearm_id: weapon.firearm_id,
-        butt_number: weapon.butt_number,
-        inspection_status: "serviceable",
-        inspection_remarks: "",
-      }))
-  );
-  const [ammoLines, setAmmoLines] = useState([]);
-  const [purpose, setPurpose] = useState("");
-  const [identityVerified, setIdentityVerified] = useState(false);
-  const [acknowledged, setAcknowledged] = useState(false);
-  const [ackName, setAckName] = useState(person.name || "");
-  const [inspectionRemarks, setInspectionRemarks] = useState("");
-  const [documents, setDocuments] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-
-  function addAmmoLine() {
-    setAmmoLines((rows) => [
-      ...rows,
-      { ammunition: ammoLots[0]?.id ?? "", quantity: 0 },
-    ]);
-  }
-
-  function updateAmmo(index, patch) {
-    setAmmoLines((rows) => rows.map((row, rowIndex) => (rowIndex === index ? { ...row, ...patch } : row)));
-  }
-
-  async function submit() {
-    setBusy(true);
-    setError("");
-    try {
-      const txn = await api.post("/armory/issuances/", {
-        mission: mission?.id ?? null,
-        purpose: purpose.trim(),
-        personnel: person.personnel,
-        firearms: firearms.map((row) => ({
-          firearm_id: row.firearm_id,
-          butt_number: row.butt_number,
-          inspection_status: row.inspection_status,
-          inspection_remarks: row.inspection_remarks,
-        })),
-        ammunition: ammoLines
-          .filter((row) => row.ammunition && Number(row.quantity) > 0)
-          .map((row) => ({ ammunition: Number(row.ammunition), quantity: Number(row.quantity) })),
-        identity_verified: identityVerified,
-        acknowledged,
-        acknowledgement_name: ackName,
-        inspection_remarks: inspectionRemarks,
-        supporting_documents: documents,
-      });
-      onSaved(txn);
-    } catch (err) {
-      setError(err.message);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <Modal
-      title={`Issue firearms · ${mission?.mission_number || person.name}`}
-      onClose={onClose}
-      wide
-      footer={
-        <div className="btn-row">
-          <Button variant="ghost" onClick={onClose} disabled={busy}>Cancel</Button>
-          <Button
-            onClick={submit}
-            disabled={
-              busy ||
-              !identityVerified ||
-              !acknowledged ||
-              firearms.length === 0 ||
-              (!mission && !purpose.trim())
-            }
-          >
-            {busy ? "Releasing…" : "Release and generate receipt"}
-          </Button>
-        </div>
-      }
-    >
-      <ErrorText message={error} />
-      <div className="armory-selected-person">
-        <strong>{[person.rank, person.name].filter(Boolean).join(" ")}</strong>
-        <span className="armory-subline">
-          {person.serial_number || "No service number"} · {person.branch_of_service || "No BOS"} · {person.unit || "No unit"}
-        </span>
-      </div>
-      <div className="alert alert-info">
-        {mission
-          ? `Mission Order ${mission.mission_number} · ${mission.title} · approved and signed for the current revision.`
-          : "No Mission Order linked. This will be recorded as a regular armory issue."}
-      </div>
-
-      {!mission && (
-        <Field label="Purpose / reason" required hint="Required for a regular issuance without a Mission Order.">
-          <Input
-            value={purpose}
-            onChange={(event) => setPurpose(event.target.value)}
-            placeholder="e.g. Range qualification, guard duty, maintenance turn-in"
-          />
-        </Field>
-      )}
-
-      <h3 className="armory-section-title">3 · Physical inspection and identifiers</h3>
-      {firearms.map((row, index) => (
-        <div className="armory-issue-line" key={row.firearm_id}>
-          <div>
-            <strong>{row.firearm_id}</strong>
-            <span className="armory-subline">Butt {row.butt_number}</span>
-          </div>
-          <Field label="Inspection result">
-            <Select
-              value={row.inspection_status}
-              onChange={(event) =>
-                setFirearms((rows) =>
-                  rows.map((entry, rowIndex) =>
-                    rowIndex === index ? { ...entry, inspection_status: event.target.value } : entry
-                  )
-                )
-              }
-            >
-              {FIREARM_CONDITIONS.map((condition) => (
-                <option key={condition.value} value={condition.value}>{condition.label}</option>
-              ))}
-            </Select>
-          </Field>
-          <Field label="Inspection remarks">
-            <Input
-              value={row.inspection_remarks}
-              onChange={(event) =>
-                setFirearms((rows) =>
-                  rows.map((entry, rowIndex) =>
-                    rowIndex === index ? { ...entry, inspection_remarks: event.target.value } : entry
-                  )
-                )
-              }
-            />
-          </Field>
-        </div>
-      ))}
-
-      <h3 className="armory-section-title">4 · Ammunition accountability</h3>
-      {ammoLines.length === 0 ? (
-        <p className="hint">No ammunition is being drawn. Add a lot only when it will be issued from the armory.</p>
-      ) : (
-        <div className="armory-ammo-lines">
-          {ammoLines.map((row, index) => {
-            const lot = ammoLots.find((entry) => String(entry.id) === String(row.ammunition));
-            return (
-              <div className="armory-ammo-line" key={`${row.ammunition}-${index}`}>
-                <Field label="Ammunition lot">
-                  <Select value={row.ammunition} onChange={(event) => updateAmmo(index, { ammunition: event.target.value })}>
-                    <option value="">Choose lot…</option>
-                    {ammoLots.map((entry) => (
-                      <option key={entry.id} value={entry.id}>
-                        {entry.ammunition_id} · {entry.nomenclature} · lot {entry.lot_number} · {entry.stock_balance} {entry.unit_of_measure} on hand
-                      </option>
-                    ))}
-                  </Select>
-                </Field>
-                <Field label="Quantity" hint={lot ? `Maximum ${number(lot.stock_balance)} ${lot.unit_of_measure}.` : ""}>
-                  <Input
-                    type="number"
-                    min="0"
-                    max={lot?.stock_balance}
-                    value={row.quantity}
-                    onChange={(event) => updateAmmo(index, { quantity: event.target.value })}
-                  />
-                </Field>
-                <Button variant="ghost" size="sm" onClick={() => setAmmoLines((rows) => rows.filter((_, rowIndex) => rowIndex !== index))}>
-                  Remove
-                </Button>
-              </div>
-            );
-          })}
-        </div>
-      )}
-      <div className="btn-row" style={{ marginBottom: 16 }}>
-        <Button variant="ghost" size="sm" onClick={addAmmoLine} disabled={!ammoLots.length}>
-          Add ammunition line
-        </Button>
-      </div>
-
-      <h3 className="armory-section-title">5 · Acknowledgement and release</h3>
-      <Field label="Ammunition and general inspection remarks">
-        <Textarea value={inspectionRemarks} onChange={(event) => setInspectionRemarks(event.target.value)} />
-      </Field>
-      <Field label="Supporting documents">
-        <Input value={documents} onChange={(event) => setDocuments(event.target.value)} placeholder="Mission Order copy (if linked), receipt book reference…" />
-      </Field>
-      <Field label="Receiving personnel acknowledgement name" required>
-        <Input value={ackName} onChange={(event) => setAckName(event.target.value)} required />
-      </Field>
-      <label className="check-row" style={{ marginBottom: 10 }}>
-        <input type="checkbox" checked={identityVerified} onChange={(event) => setIdentityVerified(event.target.checked)} />
-        I verified the person's identity against the {mission ? "approved Mission Order" : "personnel record"}.
-      </label>
-      <label className="check-row">
-        <input type="checkbox" checked={acknowledged} onChange={(event) => setAcknowledged(event.target.checked)} />
-        The receiving person acknowledged receipt of every firearm and ammunition quantity listed.
-      </label>
-    </Modal>
-  );
-}
-
-/* ------------------------------------------------------------------------- */
-/* Return modal                                                               */
-/* ------------------------------------------------------------------------- */
-
-function ReturnModal({ issuance, onClose, onSaved }) {
-  const firearmLines = issuance.lines?.filter((line) => line.item_type === "firearm") ?? [];
-  const ammoLines = issuance.lines?.filter((line) => line.item_type === "ammunition") ?? [];
-  const [lines, setLines] = useState(() =>
-    firearmLines.map((line) => ({
-      lineId: line.id,
-      firearm_id: line.firearm_id_snapshot,
-      butt_number: line.butt_number_snapshot,
-      serial_number: line.serial_number_snapshot,
-      condition_status: "serviceable",
-      inspection_remarks: "",
-    }))
-  );
-  const [ammo, setAmmo] = useState(() =>
-    ammoLines.map((line) => ({
-      lineId: line.id,
-      quantity: line.quantity,
-      serviceability: line.condition_status || "serviceable",
-      discrepancy_note: "",
-      name: line.ammunition_name,
-      lot: line.lot_number,
-      issued: line.quantity,
-      uom: line.unit_of_measure,
-    }))
-  );
-  const [identityVerified, setIdentityVerified] = useState(false);
-  const [acknowledged, setAcknowledged] = useState(false);
-  const [ackName, setAckName] = useState(issuance.personnel_name || issuance.personnel_display || "");
-  const [inspectionRemarks, setInspectionRemarks] = useState("");
-  const [discrepancyNotes, setDiscrepancyNotes] = useState("");
-  const [documents, setDocuments] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-
-  async function submit() {
-    setBusy(true);
-    setError("");
-    try {
-      const txn = await api.post("/armory/returns/", {
-        issuance: issuance.id,
-        firearms: lines.map((line) => ({
-          firearm_id: line.firearm_id,
-          butt_number: line.butt_number,
-          condition_status: line.condition_status,
-          inspection_remarks: line.inspection_remarks,
-        })),
-        ammunition: ammo.map((line) => ({
-          line: line.lineId,
-          quantity: Number(line.quantity) || 0,
-          serviceability: line.serviceability,
-          discrepancy_note: line.discrepancy_note,
-        })),
-        identity_verified: identityVerified,
-        acknowledged,
-        acknowledgement_name: ackName,
-        inspection_remarks: inspectionRemarks,
-        discrepancy_notes: discrepancyNotes,
-        supporting_documents: documents,
-      });
-      onSaved(txn);
-    } catch (err) {
-      setError(err.message);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <Modal
-      title={`Receive return · ${issuance.reference_number}`}
-      onClose={onClose}
-      wide
-      footer={
-        <div className="btn-row">
-          <Button variant="ghost" onClick={onClose} disabled={busy}>Cancel</Button>
-          <Button onClick={submit} disabled={busy || !identityVerified || !acknowledged}>
-            {busy ? "Receiving…" : "Complete deposit and generate receipt"}
-          </Button>
-        </div>
-      }
-    >
-      <ErrorText message={error} />
-      <div className="armory-selected-person">
-        <strong>{[issuance.rank, issuance.personnel_name || issuance.personnel_display].filter(Boolean).join(" ")}</strong>
-        <span className="armory-subline">
-          Original issue {issuance.reference_number} · {issuance.mission_order_reference ? `Mission Order ${issuance.mission_order_reference}` : "Standalone issue"} · {issuance.unit_name}
-        </span>
-      </div>
-
-      <h3 className="armory-section-title">1 · Verify every firearm</h3>
-      {lines.map((line, index) => (
-        <div className="armory-return-line" key={line.lineId}>
-          <div>
-            <strong>{line.firearm_id}</strong>
-            <span className="armory-subline">Butt {line.butt_number} · Serial {line.serial_number}</span>
-          </div>
-          <Field label="Returned condition">
-            <Select
-              value={line.condition_status}
-              onChange={(event) =>
-                setLines((rows) =>
-                  rows.map((row, rowIndex) =>
-                    rowIndex === index ? { ...row, condition_status: event.target.value } : row
-                  )
-                )
-              }
-            >
-              {FIREARM_CONDITIONS.map((condition) => (
-                <option key={condition.value} value={condition.value}>{condition.label}</option>
-              ))}
-            </Select>
-          </Field>
-          <Field label="Inspection remarks">
-            <Input
-              value={line.inspection_remarks}
-              onChange={(event) =>
-                setLines((rows) =>
-                  rows.map((row, rowIndex) =>
-                    rowIndex === index ? { ...row, inspection_remarks: event.target.value } : row
-                  )
-                )
-              }
-            />
-          </Field>
-        </div>
-      ))}
-
-      <h3 className="armory-section-title">2 · Reconcile ammunition</h3>
-      {ammo.length === 0 ? (
-        <p className="hint">No ammunition was issued on this transaction.</p>
-      ) : (
-        ammo.map((line, index) => (
-          <div className="armory-return-line" key={line.lineId}>
-            <div>
-              <strong>{line.name} · lot {line.lot}</strong>
-              <span className="armory-subline">Issued: {line.issued} {line.uom}. Return the unexpended quantity; consumption is the difference.</span>
-            </div>
-            <Field label={`Returned quantity (${line.uom})`}>
-              <Input
-                type="number"
-                min="0"
-                max={line.issued}
-                value={line.quantity}
-                onChange={(event) =>
-                  setAmmo((rows) =>
-                    rows.map((row, rowIndex) =>
-                      rowIndex === index ? { ...row, quantity: event.target.value } : row
-                    )
-                  )
-                }
-              />
-            </Field>
-            <Field label="Serviceability">
-              <Select
-                value={line.serviceability}
-                onChange={(event) =>
-                  setAmmo((rows) =>
-                    rows.map((row, rowIndex) =>
-                      rowIndex === index ? { ...row, serviceability: event.target.value } : row
-                    )
-                  )
-                }
-              >
-                {AMMUNITION_CONDITIONS.map((condition) => (
-                  <option key={condition.value} value={condition.value}>{condition.label}</option>
-                ))}
-              </Select>
-            </Field>
-            <Field label="Discrepancy note">
-              <Input
-                value={line.discrepancy_note}
-                onChange={(event) =>
-                  setAmmo((rows) =>
-                    rows.map((row, rowIndex) =>
-                      rowIndex === index ? { ...row, discrepancy_note: event.target.value } : row
-                    )
-                  )
-                }
-                placeholder="Expended, lost or damaged rounds and explanation…"
-              />
-            </Field>
-          </div>
-        ))
-      )}
-
-      <h3 className="armory-section-title">3 · Inspection and deposit acknowledgement</h3>
-      <Field label="Return inspection remarks">
-        <Textarea value={inspectionRemarks} onChange={(event) => setInspectionRemarks(event.target.value)} />
-      </Field>
-      <Field label="Overall discrepancy notes">
-        <Textarea value={discrepancyNotes} onChange={(event) => setDiscrepancyNotes(event.target.value)} />
-      </Field>
-      <Field label="Supporting documents">
-        <Input value={documents} onChange={(event) => setDocuments(event.target.value)} placeholder="Range expenditure certificate, receipt reference…" />
-      </Field>
-      <Field label="Returning personnel acknowledgement name" required>
-        <Input value={ackName} onChange={(event) => setAckName(event.target.value)} required />
-      </Field>
-      <label className="check-row" style={{ marginBottom: 10 }}>
-        <input type="checkbox" checked={identityVerified} onChange={(event) => setIdentityVerified(event.target.checked)} />
-        I verified the returning person's identity and matched both identifiers against the original issue.
-      </label>
-      <label className="check-row">
-        <input type="checkbox" checked={acknowledged} onChange={(event) => setAcknowledged(event.target.checked)} />
-        The returning person acknowledged the deposit and the ammunition reconciliation.
-      </label>
     </Modal>
   );
 }

@@ -5,8 +5,8 @@
 - Windows 10 or Windows 11 (64-bit).
 - No Python installation is required for the packaged installer.
 - Approximately 250 MB free for the installed application and local data.
-- Network access is needed only for synchronization.
-- TOWEMS backend with the Armory sync migration applied for synchronization.
+- Network access is needed for first activation and synchronization.
+- TOWEMS backend with the Armory sync and desktop-enrollment migrations applied.
 
 ## Install from the Setup executable
 
@@ -34,14 +34,28 @@ Administrator rights are not required for the default per-user installation.
 
 ## First run
 
-1. Create the local administrator and local armory unit.
-2. Sign in.
-3. Open **Synchronization → Configure** and set:
+1. On the first computer that opens the build, enter the TOWEMS API address and
+   the one-time activation token. The Logistics Officer generates the token in
+   **Armory Management → Desktop App** after downloading the installer. The
+   server verifies the signature and consumes the token; copying the installer
+   to another machine does not provide a usable token.
+2. Create the local administrator. The local armory unit is prefilled and
+   locked to the unit bound by the activation token; if the API account sees
+   multiple units and the match is ambiguous, synchronization stops.
+3. Sign in.
+4. Open **Synchronization → Configure** and set:
    - API address, for example `https://towems.example.org/api`;
    - TOWEMS armory-manager account username;
    - automatic sync and weekly schedule (default Sunday 23:00).
-4. Open **SYNC NOW**, enter the TOWEMS password once, and confirm the queue and
+5. Open **SYNC NOW**, enter the TOWEMS password once, and confirm the queue and
    history show success.
+
+After the first successful sync, firearm, ammunition and assignment records for
+the configured unit are available as read-only working copies. Personnel are
+available only for selection during issue and assignment review; the desktop has
+no personnel-management screen. Create and change reference records in the
+TOWEMS web application; use the desktop only for firearm and ammunition
+issuances and deposits for that unit.
 
 The password is not stored. A refresh token is placed in Windows Credential
 Manager after a successful login. If the token expires after seven days of

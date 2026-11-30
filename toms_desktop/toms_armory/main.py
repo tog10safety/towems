@@ -98,7 +98,7 @@ def main(argv: list[str] | None = None) -> int:
     from PySide6.QtWidgets import QApplication, QMessageBox
 
     from .ui.forms import ChangePasswordDialog
-    from .ui.login import ensure_authenticated
+    from .ui.login import ensure_authenticated, ensure_enrolled
     from .ui.main_window import MainWindow
     from .ui.theme import apply_theme
 
@@ -121,6 +121,8 @@ def main(argv: list[str] | None = None) -> int:
             f"Data folder: {config.data_dir()}",
         )
         return 1
+    if not ensure_enrolled():
+        return 0
     actor = ensure_authenticated()
     if actor is None:
         return 0

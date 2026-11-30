@@ -7,17 +7,20 @@ Version 1.0.0
 TOWEMS Armory Desktop is the offline armory ledger for TOWEMS. It lets the
 armorer keep working when the TOWEMS server or internet connection is down:
 
-- register firearms and ammunition;
-- manage personnel and their designated rifle and pistol;
+- view the synchronized firearm inventory, ammunition and personnel assignment registers;
 - issue firearms and ammunition against a mission or a regular purpose;
-- receive returns, inspect weapons and reconcile ammunition;
+- receive returns and reconcile ammunition;
 - print receipts and PDF/Excel reports;
 - review the local audit trail and transaction history;
-- upload accountability records to TOWEMS and download updated personnel,
-  missions, assignments and registers later.
+- upload issuances and returns to TOWEMS and download updated personnel,
+  missions, assignments, firearms and ammunition later.
+
+Inventory, personnel and firearm assignments are **managed only in the TOWEMS web
+application**. The desktop displays the synchronized copies as read-only. The
+desktop is the exclusive place for firearm withdrawals and deposits.
 
 The local database is the working copy. TOWEMS remains the central authority for
-people, mission orders and master registers.
+people, mission orders, inventory, assignments and master registers.
 
 ## 2. First run
 
@@ -32,12 +35,17 @@ people, mission orders and master registers.
 The local password protects this computer's armory database. It is separate from
 the TOWEMS password used for synchronization.
 
+The desktop is limited to the armory unit entered here. If the TOWEMS account
+can see several units, use the intended unit's exact acronym or name so
+synchronization can resolve it uniquely. If it cannot, synchronization stops
+instead of downloading or transacting another unit's records.
+
 Use **User Management** to create additional local accounts:
 
 | Role | Use it for |
 | --- | --- |
-| System Administrator | full control, users, settings, backup, sync |
-| Armorer / Logistics NCOIC | daily inventory, personnel, issue, return, sync |
+| Local Administrator | read-only registers, issue, return, users, settings, backup, sync |
+| Armorer / Logistics NCOIC | read-only registers, issue, return, sync |
 | Armory Supervisor | read-only oversight and reports |
 | Viewer | read-only armory screens |
 
@@ -46,94 +54,124 @@ change.
 
 ## 3. Screen guide
 
+The current module name is shown prominently in the top bar beside TOWEMS. Page
+bodies start with a short description rather than repeating the module title.
+
 ### Dashboard
 
-Shows firearms on the register, custody counts, open issues, ammunition rounds,
-inspection-due weapons, personnel, pending/failed synchronization, and the most
-recent transactions. Click a card to jump to that module.
+Shows a single strip of custody and stock metrics: firearms on the register,
+stored, issued, open issues, ammunition rounds, inspection due and
+unserviceable. It covers this desktop's armory unit only. Click a metric to jump
+to that module. Pending and failed synchronization are shown in the top status
+bar and the Sync module, not as dashboard cards. The module buttons across the
+top are separated into operations, accountability and administration groups;
+hover over an icon to see its full name.
+
+**Borrower verification camera.** The panel on the right is the feed from the
+camera mounted outside the service window. The feed starts automatically when the
+dashboard opens; select the camera if more than one is listed. Confirm that the
+person at the window matches the borrower named on the Armory Card before
+releasing or receiving firearms. The same panel appears beside the withdrawal and
+deposit forms so the borrower stays in view while a transaction is open, and it
+takes over the live feed from the dashboard while the form is open. Press
+**STOP** to release the camera; it also stops when you leave the dashboard or lock
+the session and starts again when you return to the dashboard or unlock it. If no
+camera is detected, check the USB cable and the Windows camera privacy settings,
+then press the refresh button beside the camera list.
 
 ### Firearm inventory
 
-- **REGISTER FIREARM** records a new rifle or pistol.
-- The Firearm ID is generated automatically as `PAF-<serial>`.
-- Butt numbers are unique within a firearm type.
-- **EDIT** is available only for local, unsynchronised weapons that are not
-  issued. Registry corrections for a TOWEMS-linked firearm are made in TOWEMS.
-- **RECORD INSPECTION** changes condition, records remarks and sets the next
-  inspection date. Inspect issued weapons when they are returned.
+- This register is synchronized from TOWEMS and is **view-only**.
+- Registration, inspection, serial correction, transfer, condition changes and
+  retirement are performed in the TOWEMS web application.
 - Use the search, type and custody filters to find a weapon.
 - The table always shows Firearm ID, Butt No., Type and Serial No.
 
 ### Ammunition inventory
 
-- **REGISTER LOT** records nomenclature, caliber, type, lot number, quantity
-  received, serviceability, storage, dates and responsible custodian.
-- **ADJUST STOCK** requires a reason and creates an adjustment transaction. Use
-  it after a physical count; do not rewrite `quantity received`.
+- This register is synchronized from TOWEMS and is **view-only**.
+- Registration, serviceability changes and stock adjustments are performed in
+  the TOWEMS web application.
 - Search by ammunition ID, nomenclature, caliber, type or lot.
 - Filter by serviceability.
 
-### Personnel management
+### Personnel assignments
 
-- Personnel normally arrive through synchronization. **ADD PERSON** is for
-  local-only records; those records cannot be uploaded as new TOWEMS people.
-- **EDIT** changes local details and the "authorised to receive firearms" flag.
-  For a person downloaded from TOWEMS, identity, rank, unit and contact fields are
-  read-only; only the armory authorisation and active flags can be changed here.
-- **DESIGNATE FIREARMS** opens the rifle/pistol selection.
-- **HISTORY** shows every designation and reassignment for the person.
+Shows synchronized active designations and history for this armory unit.
+Assignments and releases are performed exclusively in the TOWEMS web application;
+the desktop only displays the current and historical rows. Personnel records are
+not managed on the desktop.
 
 Every authorised person should hold one designated rifle and one designated
-pistol. A person without both is blocked from issue.
+pistol. A person without both is blocked from issue. A firearm with no basic
+ammunition load configured remains visible but is marked blocked; the person
+cannot be issued until the load is set in the web Armory register. The person's
+Armory ID (`ARM-YYYY-NNNNNN`) and printable two-sided CR80 QR card are issued
+by the web application and shown in this register after synchronization.
 
-### Personnel firearm assignment
+### Withdrawal / issuance
 
-Shows active designations and historical rows. **NEW DESIGNATION** selects a
-person and one rifle plus one pistol. Replacing a weapon closes the old row rather
-than overwriting it. **RELEASE SELECTED** removes a designation; use it only on
-authority, because the person is then incomplete until redesignated.
+**WITHDRAW FIREARMS** opens the single-screen withdrawal form immediately;
+there is no personnel list to open or select from. The same form is used for
+normal, mission and emergency releases:
 
-### Issuance
-
-The eligibility table lists people, their designated weapons, readiness and any
-blocker. **NEW ISSUANCE** opens the release workflow:
-
-1. Choose **Regular / non-mission** or **Mission-based**.
-2. For mission-based, choose an approved Mission Order. The roster limits the
-   people available.
-3. Select the receiving person.
-4. For regular issuance, enter the purpose or reason. It is optional when a
-   Mission Order is used.
-5. Verify the Firearm ID and Butt Number for every designated weapon; tick that
-   each passed inspection.
-6. On the Ammunition tab, tick the lots being drawn and enter quantities.
-7. Tick identity verification and acknowledgement, confirm the receiving
-   person's name, add remarks/documents.
-8. **RELEASE AND GENERATE RECEIPT**.
+1. Choose the issuance basis first. No basis is preselected, and the Armory
+   Card field and **SCAN CARD** button stay disabled until one is chosen:
+   - **DEFCON / EMERGENCY** — no Mission Order. The transaction is recorded with
+     the purpose `DEFCON / EMERGENCY ISSUE`.
+   - **MISSION ORDER** — choose an approved Mission Order. The roster limits who
+     may withdraw against it.
+   - **REGULAR / NON-MISSION** — enter the purpose or authority before withdrawal.
+2. Scan the QR code on the person's Armory ID card in the **Armory Card** field
+   and press Enter, or choose **SCAN CARD**. The receiver's details, both
+   designated firearms and the basic ammunition load are loaded immediately.
+   For a mission withdrawal, choose the Mission Order before scanning.
+3. Verify the receiver, Firearm IDs, butt numbers and serial numbers. The
+   designated firearm is selected when it is stored, serviceable and has a basic
+   load. If it is issued to someone else, unserviceable, retired or has no basic
+   load, the row states the reason and offers **Select an available
+   replacement…**. Choose an unassigned spare of the same type from this armory.
+   The WITHDRAW button stays disabled until every unavailable designation has a
+   replacement selected.
+4. Review the ammunition table. Basic-load lots are pre-filled; set a quantity
+   to zero to skip a lot or adjust it for the amount actually drawn. Stock
+   shortfalls are shown below the table.
+5. Choose **WITHDRAW**. The card scan records identity verification and the
+   WITHDRAW action records the receiver's acknowledgement. The transaction is
+   saved and the receipt can be generated immediately. The signed-in local user
+   is recorded automatically as **Issued By**, with the transaction date and time.
 
 A person with an open issuance cannot receive another until the return is
-recorded. Only designated firearms are released; change the designation first if
-an exception is authorised.
+recorded. A replacement is a temporary issue, not a change of designation: the
+original designation stays on the person's record, and the replacement must be
+returned with the rest of the issue. The same firearm cannot appear on two open
+withdrawals, and all firearms on an issue are returned together.
 
 ### Deposit / return
 
-The page lists open issuances. Select one and choose **RECEIVE RETURN**:
+**RECEIVE RETURN** opens the deposit form immediately; there is no open-issue
+list. Scan the person's Armory Card and the form loads that person's open
+issuance, including any replacement firearm drawn with it.
 
-1. Verify identity and the original issuance reference.
+1. Verify identity and the original issuance reference. The card scan records
+   identity verification.
 2. Record the condition of every firearm; all firearms must be returned.
 3. Enter the quantity of each ammunition lot physically returned. Missing rounds
    are written as a discrepancy automatically.
 4. Acknowledge the deposit and add any notes.
-5. **DEPOSIT AND GENERATE RECEIPT**.
+5. **DEPOSIT AND GENERATE RECEIPT**. The signed-in local user is recorded as
+   **Armorer on Duty**, with the transaction date and time.
 
 The receipt is saved under `%LOCALAPPDATA%\TOWEMS Armory Management\receipts`.
 
 ### Transaction history
 
 Search by reference, person, Firearm ID, butt number, serial number or lot.
-Filter by transaction type and status. Double-click a row to see full detail and
-open/print its receipt. A transaction stays in this list after synchronization;
-the TOWEMS reference is shown when available.
+Filter by transaction type and status. The **Issued By / Armorer on Duty** column
+shows the local user recorded against each transaction. Double-click a row to see
+full detail and open/print its receipt; the detail view shows **Issued By** or
+**Armorer on Duty** together with the transaction timestamp. A transaction stays
+in this list after synchronization; the TOWEMS reference is shown when available.
 
 ### Reports
 
@@ -163,9 +201,11 @@ sync also runs when the desktop window is closed.
 
 ### User management
 
-Create/edit local users, change roles, deactivate accounts, and set reset
-passwords. An administrator cannot remove their own administrator access. New
-accounts must change the temporary password at next sign-in.
+Everyone can open the user list. Only the Local Administrator can add or edit
+accounts, change roles, deactivate accounts, or reset passwords; other roles see
+a read-only list with the management buttons disabled. An administrator cannot
+remove their own administrator access. New accounts must change the temporary
+password at next sign-in.
 
 ### System settings
 
@@ -182,32 +222,42 @@ replaces the live database and requires an application restart.
 
 ## 4. Daily armory workflow
 
-### Regular issue
+### DEFCON / emergency withdrawal
 
-1. Personnel page: confirm the person has an active rifle and pistol.
-2. Issuance: select the person.
-3. Enter the reason/purpose.
-4. Verify each weapon and its condition.
-5. Draw ammunition if required.
-6. Verify identity, obtain acknowledgement and release.
-7. Print/file the receipt.
+1. Synchronize so the person, designations, firearms and ammunition are current.
+2. Withdrawal: choose **WITHDRAW FIREARMS**, then select **DEFCON / EMERGENCY**
+   (it is not preselected).
+3. Scan the person's Armory Card. Their designated rifle, pistol and basic load
+   are filled automatically. If a designated firearm is unavailable, choose an
+   available replacement of the same type.
+4. Verify the details and choose **WITHDRAW**. The transaction is recorded with
+   the emergency purpose and the receipt is available immediately.
 
-### Mission issue
+### Mission withdrawal
 
 1. Synchronize so the approved Mission Order and roster are current.
-2. Issuance → Mission-based.
-3. Choose the Mission Order.
-4. Select a person on the roster; the Mission Order reference is recorded
-   automatically.
-5. Proceed exactly as a regular issue.
+2. Choose **WITHDRAW FIREARMS**, select **MISSION ORDER**, and choose the
+   approved order.
+3. Scan a person on the roster. The Mission Order reference is recorded
+   automatically. If a designated firearm is unavailable, select a replacement.
+4. Verify the firearms and basic load, then choose **WITHDRAW**.
+
+### Regular withdrawal
+
+1. Choose **WITHDRAW FIREARMS**, select **REGULAR / NON-MISSION**, and enter the
+   purpose or authority.
+2. Scan the person's Armory Card and verify the loaded firearms and basic load.
+   Select an available replacement if a designated firearm is unavailable.
+3. Choose **WITHDRAW** and print or file the receipt if required.
 
 ### Return
 
-1. Deposit / return: select the open issuance.
-2. Confirm all firearms and the returning person.
-3. Enter returned ammunition quantities.
-4. Record condition and discrepancies.
-5. Acknowledge and generate the deposit receipt.
+1. Deposit / return: choose **RECEIVE RETURN**.
+2. Scan the person's Armory Card to load the open issuance.
+3. Confirm all firearms and the returning person.
+4. Enter returned ammunition quantities.
+5. Record condition and discrepancies.
+6. Acknowledge and generate the deposit receipt.
 
 ## 5. Synchronization checklist
 
@@ -216,27 +266,33 @@ Before the first sync:
 1. The TOWEMS account has completed first-sign-in setup and authenticator
    enrolment and can manage the armory.
 2. The API base is the HTTPS TOWEMS `/api` address.
-3. The local unit acronym/name matches a TOWEMS unit, or the account sees a
-   single unit so it can be linked automatically.
+3. The local armory unit acronym/name uniquely matches the intended TOWEMS unit,
+   or the account sees a single unit so it can be linked automatically. The
+   desktop never operates on another unit.
 4. You have the TOWEMS password for the first manual sync.
 
 After a sync:
 
 - **Upload queue** should show `Synced` rows and no failed rows.
 - **History** shows uploaded/downloaded counts and status.
-- New personnel, mission orders, assignments, firearms and ammunition appear in
-  the local screens.
+- New personnel eligibility, mission orders, assignments, firearms and
+  ammunition appear in the local issuance and assignment views.
 - Local transactions keep their original references and gain a TOWEMS reference.
 
-If the queue contains a permanent error, read it, correct the local or central
-data, then use **RETRY FAILED**. A network/5xx error is retried automatically with
-backoff.
+If the queue contains a permanent error, read it, then use **RETRY FAILED** after
+the central record has been corrected in TOWEMS. A network/5xx error is retried
+automatically with backoff. The queue should contain only issuances and returns;
+reference-data actions from an older installation are rejected because the
+desktop cannot modify TOWEMS inventory, personnel or assignments.
 
 ## 6. Security and accountability
 
 - Do not share local accounts. Every action writes the signed-in username.
 - The session locks after the configured idle period; sign in again to continue.
 - The local password is hashed with PBKDF2-HMAC-SHA256; it cannot be recovered.
+- The first launch on a new armory workstation requires the one-time activation
+  token issued in **Armory Management → Desktop App**. It is signed by TOWEMS,
+  consumed once, and is not part of the installer file.
 - The TOWEMS password is not stored. Only a refresh token is kept in Windows
   Credential Manager.
 - Use the audit trail and reports when handing over or investigating a
@@ -250,11 +306,10 @@ backoff.
 | "No saved TOWEMS session" | Manual SYNC NOW → enter the TOWEMS password once |
 | "The saved TOWEMS session has expired" | Enter the password again; tokens expire after 7 days of inactivity |
 | "HTTPS" API error | Use `https://.../api` for a remote server; HTTP is loopback-only |
-| Person has no designated rifle/pistol | Assignment page → designate both weapons |
+| Person has no designated rifle/pistol | Designate both weapons in the TOWEMS web application, then synchronize |
 | "not included in Mission Order" | Synchronize and check the roster in TOWEMS |
 | "already has open issue" | Record the return first |
-| Queue failed: local-only personnel | Create the person in TOWEMS, synchronize, then redesignate/retry |
-| Queue failed: firearm unit not linked | Align the local armory unit with TOWEMS or register using the downloaded unit |
+| Queue failed: inventory/personnel/assignment action | Correct the record in TOWEMS, synchronize, and retry the transaction if needed |
 | Receipt/PDF not opening | Check the receipts folder; PDF viewer association may be missing |
 | Database will not open | Close other copies, restore a backup, check the data folder permissions |
 | Application error | Read the latest log in `%LOCALAPPDATA%\TOWEMS Armory Management\logs` |
@@ -277,10 +332,10 @@ backups accordingly.
 
 ## 9. Print and export
 
-Every issue, return and stock adjustment can produce a PDF receipt immediately.
-Historical receipts can be opened from Transaction History. Reports produce A4
-landscape PDFs and XLSX workbooks. All output is generated locally and does not
-require TOWEMS connectivity.
+Every issue and return can produce a PDF receipt immediately. Historical receipts
+can be opened from Transaction History. Reports produce A4 landscape PDFs and
+XLSX workbooks. All output is generated locally and does not require TOWEMS
+connectivity.
 
 ## 10. Getting help
 

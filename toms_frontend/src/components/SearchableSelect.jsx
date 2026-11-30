@@ -106,6 +106,7 @@ export default function SearchableSelect({
   }
 
   function choose(option) {
+    if (option.disabled) return;
     onChange(String(option.value));
     setPicked(option);
     onSelectOption?.(option);
@@ -205,7 +206,9 @@ export default function SearchableSelect({
                 type="button"
                 role="option"
                 aria-selected={String(option.value) === String(value)}
-                className={`searchable-option ${index === activeIndex ? "active" : ""}`}
+                aria-disabled={option.disabled || undefined}
+                disabled={option.disabled}
+                className={`searchable-option ${index === activeIndex ? "active" : ""} ${option.disabled ? "disabled" : ""}`}
                 onMouseDown={(event) => event.preventDefault()}
                 onMouseEnter={() => setActive(index)}
                 onClick={() => choose(option)}

@@ -62,7 +62,7 @@ class PageHeader(QWidget):
         self.row.setSpacing(10)
         text = QVBoxLayout()
         text.setSpacing(2)
-        text.addWidget(label(title, "PageTitle"))
+        self.setAccessibleName(title)
         if subtitle:
             text.addWidget(label(subtitle, "PageSubtitle", wrap=True))
         self.row.addLayout(text, 1)
@@ -86,10 +86,11 @@ class StatCard(QFrame):
         layout.setSpacing(5)
         self.caption = label(caption.upper(), "StatLabel")
         self.value = label(value, "StatValue")
-        self.hint = label(hint, "CardHint", wrap=True)
+        self.hint = label(hint, "CardHint", wrap=True) if hint else None
         layout.addWidget(self.caption)
         layout.addWidget(self.value)
-        layout.addWidget(self.hint)
+        if self.hint is not None:
+            layout.addWidget(self.hint)
         layout.addStretch(1)
 
     def mousePressEvent(self, event):  # noqa: N802
@@ -99,7 +100,7 @@ class StatCard(QFrame):
 
     def set_value(self, value: str, hint: str = "") -> None:
         self.value.setText(str(value))
-        if hint:
+        if hint and self.hint is not None:
             self.hint.setText(hint)
 
 

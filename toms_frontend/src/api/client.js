@@ -84,6 +84,11 @@ function getCookie(name) {
   return match ? decodeURIComponent(match[2]) : null;
 }
 
+/** The CSRF token for a native form POST. Call ``ensureCsrf`` first. */
+export function getCsrfToken() {
+  return getCookie("csrftoken");
+}
+
 let csrfReady = false;
 
 export async function ensureCsrf() {
@@ -140,7 +145,22 @@ async function request(path, { method = "GET", body, raw = false } = {}, retried
   }
 
   if (raw) {
-    if (!response.ok) throw new ApiError("Download failed", response.status, null);
+    if (!response.ok) {
+      // A download can be refused because the entitlement is locked or the
+      // installer is not published. Keep the server's explanation for the
+      // caller instead of replacing it with a generic "Download failed".
+      let payload = null;
+      try {
+        payload = await response.json();
+      } catch {
+        payload = null;
+      }
+      throw new ApiError(
+        payload?.detail || payload?.message || `Download failed (${response.status})`,
+        response.status,
+        payload
+      );
+    }
     return response;
   }
 
@@ -164,7 +184,7 @@ export const api = {
   patch: (path, body) => request(path, { method: "PATCH", body }),
   put: (path, body) => request(path, { method: "PUT", body }),
   del: (path, body) => request(path, { method: "DELETE", body }),
-  download: (path) => request(path, { raw: true }),
+  download: (path, options = {}) => request(path, { raw: true, ...options }),
   /** Multipart upload (avatar, signature). Let the browser set the boundary. */
   upload: (path, formData, method = "POST") =>
     request(path, { method, body: formData }),

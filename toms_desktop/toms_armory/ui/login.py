@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .. import config, db, services
+from .. import api_client, config, db, services
 from ..models import LocalUser
 from ..security import ROLE_ADMIN
 from . import theme
@@ -132,6 +132,118 @@ class LoginDialog(QDialog):
         self.accept()
 
 
+class EnrollmentDialog(QDialog):
+    """Redeem the signed one-time unit token before first local setup."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.activation_payload: dict | None = None
+        self.setWindowTitle("Activate TOWEMS Armory")
+        self.setModal(True)
+        self.setMinimumWidth(620)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(34, 28, 34, 28)
+        root.setSpacing(14)
+        frame = QFrame()
+        frame.setObjectName("Card")
+        outer = QVBoxLayout(frame)
+        outer.setContentsMargins(26, 24, 26, 24)
+        outer.setSpacing(13)
+        outer.addWidget(label("ACTIVATE THIS ARMORY INSTALLATION", "AppTitle"))
+        outer.addWidget(
+            label(
+                "A Logistics Officer issues one signed activation token for the "
+                "unit's installer download. It can be redeemed once, on the first "
+                "computer that opens this build. Copying the installer alone cannot "
+                "activate another machine.",
+                "PageSubtitle",
+                wrap=True,
+            )
+        )
+        form = QFormLayout()
+        form.setSpacing(10)
+        with db.session_scope() as session:
+            default_base = db.get_setting(
+                session, "api_base", config.DEFAULT_API_BASE
+            )
+        self.base = QLineEdit(default_base)
+        self.base.setPlaceholderText("https://towems.example/api")
+        self.token = QLineEdit()
+        self.token.setEchoMode(QLineEdit.Password)
+        self.token.setPlaceholderText("Paste the one-time token")
+        self.token.returnPressed.connect(self._activate)
+        show = QCheckBox("Show token")
+        show.toggled.connect(
+            lambda checked: self.token.setEchoMode(
+                QLineEdit.Normal if checked else QLineEdit.Password
+            )
+        )
+        form.addRow("TOWEMS API", self.base)
+        form.addRow("Activation token", self.token)
+        outer.addLayout(form)
+        outer.addWidget(show)
+        self.status = label("", "Muted", wrap=True)
+        outer.addWidget(self.status)
+        actions = QHBoxLayout()
+        actions.addStretch(1)
+        cancel = button("CANCEL")
+        cancel.clicked.connect(self.reject)
+        self.activate_button = button("ACTIVATE", primary=True)
+        self.activate_button.clicked.connect(self._activate)
+        actions.addWidget(cancel)
+        actions.addWidget(self.activate_button)
+        outer.addLayout(actions)
+        root.addWidget(frame)
+        self.token.setFocus()
+
+    def _activate(self) -> None:
+        base = self.base.text().strip().rstrip("/")
+        token = self.token.text().strip()
+        if not base:
+            QMessageBox.warning(self, "Activation", "Enter the TOWEMS API address.")
+            return
+        if not token:
+            QMessageBox.warning(self, "Activation", "Paste the activation token.")
+            return
+        self.activate_button.setEnabled(False)
+        self.status.setText("Validating the one-time token...")
+        try:
+            client = api_client.TowemsClient(base)
+            result = client.activate_enrollment(
+                token,
+                machine_id=config.machine_id(),
+                machine_name=config.machine_name(),
+                app_version=config.APP_VERSION,
+            )
+            with db.session_scope() as session:
+                services.record_enrollment(
+                    session,
+                    result,
+                    api_base=base,
+                    machine_id=config.machine_id(),
+                    machine_name=config.machine_name(),
+                )
+        except Exception as exc:
+            self.status.setText("")
+            self.activate_button.setEnabled(True)
+            QMessageBox.critical(self, "Activation failed", str(exc))
+            return
+        self.activation_payload = result
+        self.accept()
+
+
+def ensure_enrolled(parent=None) -> bool:
+    """Require activation only for a genuinely fresh local installation."""
+    try:
+        if not services.enrollment_required():
+            return True
+    except Exception as exc:
+        QMessageBox.critical(parent, "Activation", str(exc))
+        return False
+    dialog = EnrollmentDialog(parent)
+    return dialog.exec() == QDialog.Accepted
+
+
 class SetupDialog(QDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -170,8 +282,21 @@ class SetupDialog(QDialog):
         self.confirm = QLineEdit()
         self.confirm.setEchoMode(QLineEdit.Password)
         self.confirm.setPlaceholderText("Repeat password")
-        self.unit_name = QLineEdit("Main Armory")
-        self.unit_acronym = QLineEdit("MAIN")
+        with db.session_scope() as session:
+            activated = bool(
+                db.get_setting(session, "enrollment_activated_at", "").strip()
+            )
+            default_unit_name = db.get_setting(
+                session, "enrollment_unit_name", "Main Armory"
+            ) or "Main Armory"
+            default_unit_acronym = db.get_setting(
+                session, "enrollment_unit_acronym", "MAIN"
+            ) or "MAIN"
+        self.unit_name = QLineEdit(default_unit_name)
+        self.unit_acronym = QLineEdit(default_unit_acronym)
+        if activated:
+            self.unit_name.setReadOnly(True)
+            self.unit_acronym.setReadOnly(True)
         form.addRow("Display name", self.display_name)
         form.addRow("Username", self.username)
         form.addRow("Rank", self.rank)

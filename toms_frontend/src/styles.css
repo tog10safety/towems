@@ -6743,6 +6743,17 @@ textarea:focus-visible {
   background: var(--bg-hover);
 }
 
+.searchable-option:disabled,
+.searchable-option.disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
+.searchable-option:disabled:hover,
+.searchable-option.disabled:hover {
+  background: transparent;
+}
+
 .searchable-option[aria-selected="true"] {
   color: var(--accent);
 }
@@ -10245,6 +10256,13 @@ span.flight-fuel-value {
 
 .armory-my-grid {
   margin-bottom: 4px;
+}
+
+.armory-ack-list {
+  margin: 8px 0 4px;
+  padding-left: 20px;
+  display: grid;
+  gap: 4px;
 }
 
 .armory-weapon-card {

@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 
-from PySide6.QtCore import QEvent, QTimer, Qt
-from PySide6.QtGui import QIcon
+from PySide6.QtCore import QEvent, QSize, QTimer, Qt
+from PySide6.QtGui import QFont, QFontMetrics, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
@@ -15,9 +15,8 @@ from PySide6.QtWidgets import (
     QLabel,
     QMainWindow,
     QMessageBox,
-    QPushButton,
-    QScrollArea,
     QStackedWidget,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -26,7 +25,7 @@ from .. import config, db, services
 from ..models import LocalUser, SyncQueue
 from ..security import ROLE_LABELS, has_permission
 from ..sync import SyncResult
-from . import theme
+from .icons import toolbar_icon
 from .login import LoginDialog
 from .pages_admin import ReportsPage, SettingsPage, SyncPage, UsersPage
 from .pages_core import (
@@ -34,7 +33,6 @@ from .pages_core import (
     AssignmentsPage,
     DashboardPage,
     FirearmsPage,
-    PersonnelPage,
 )
 from .pages_ops import IssuePage, ReturnPage, TransactionsPage
 from .sync_ui import SyncCredentialDialog, SyncWorker
@@ -42,25 +40,23 @@ from .widgets import badge, button, label
 
 
 NAV_ITEMS = [
-    ("dashboard", "Dashboard", "◫", "view", "OPERATIONS"),
-    ("firearms", "Firearm inventory", "⌖", "view", None),
-    ("ammunition", "Ammunition inventory", "▦", "view", None),
-    ("personnel", "Personnel management", "♟", "view", None),
-    ("assignments", "Personnel assignment", "⇄", "view", None),
-    ("issue", "Issuance", "↗", "issue", "ACCOUNTABILITY"),
-    ("return", "Deposit / return", "↙", "return", None),
-    ("transactions", "Transaction history", "≡", "view", None),
-    ("reports", "Reports", "▤", "reports", None),
-    ("sync", "Synchronization", "⟳", "sync", "ADMINISTRATION"),
-    ("users", "User management", "♜", "manage_users", None),
-    ("settings", "System settings", "⚙", "settings", None),
+    ("dashboard", "Dashboard", "Dashboard", "view", "OPERATIONS"),
+    ("firearms", "Firearm inventory", "Firearms", "view", None),
+    ("ammunition", "Ammunition inventory", "Ammunition", "view", None),
+    ("assignments", "Personnel assignments", "Assignments", "view", None),
+    ("issue", "Withdrawal", "Withdraw", "issue", "ACCOUNTABILITY"),
+    ("return", "Deposit / return", "Deposit", "return", None),
+    ("transactions", "Transaction history", "History", "view", None),
+    ("reports", "Reports", "Reports", "reports", None),
+    ("sync", "Synchronization", "Sync", "sync", "ADMINISTRATION"),
+    ("users", "User management", "Users", "view", None),
+    ("settings", "System settings", "Settings", "settings", None),
 ]
 
 PAGE_CLASSES = {
     "dashboard": DashboardPage,
     "firearms": FirearmsPage,
     "ammunition": AmmunitionPage,
-    "personnel": PersonnelPage,
     "assignments": AssignmentsPage,
     "issue": IssuePage,
     "return": ReturnPage,
@@ -77,7 +73,7 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.actor = actor
         self.pages: dict[str, QWidget] = {}
-        self.nav_buttons: dict[str, QPushButton] = {}
+        self.nav_buttons: dict[str, QToolButton] = {}
         self.current_key = ""
         self.last_activity = datetime.now()
         self.sync_worker: SyncWorker | None = None
@@ -100,105 +96,125 @@ class MainWindow(QMainWindow):
         root = QWidget()
         root.setObjectName("AppRoot")
         self.setCentralWidget(root)
-        outer = QHBoxLayout(root)
+        outer = QVBoxLayout(root)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
-        outer.addWidget(self._sidebar())
-        body = QWidget()
-        body_layout = QVBoxLayout(body)
-        body_layout.setContentsMargins(0, 0, 0, 0)
-        body_layout.setSpacing(0)
-        body_layout.addWidget(self._topbar())
+        outer.addWidget(self._appbar())
+        outer.addWidget(self._toolbar())
         self.stack = QStackedWidget()
-        body_layout.addWidget(self.stack, 1)
-        outer.addWidget(body, 1)
+        outer.addWidget(self.stack, 1)
 
-    def _sidebar(self) -> QWidget:
-        sidebar = QFrame()
-        sidebar.setObjectName("Sidebar")
-        sidebar.setFixedWidth(248)
-        layout = QVBoxLayout(sidebar)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(0)
-        brand = QWidget()
-        brand_layout = QVBoxLayout(brand)
-        brand_layout.setContentsMargins(20, 20, 18, 14)
-        brand_layout.setSpacing(3)
-        title = label("TOWEMS", "AppTitle")
-        subtitle = label("ARMORY DESKTOP · OFFLINE", "AppSubtitle")
-        brand_layout.addWidget(title)
-        brand_layout.addWidget(subtitle)
-        layout.addWidget(brand)
-        rule = QFrame()
-        rule.setFixedHeight(1)
-        rule.setStyleSheet(f"background: {theme.BORDER_SOFT};")
-        layout.addWidget(rule)
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.NoFrame)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        nav_widget = QWidget()
-        nav_layout = QVBoxLayout(nav_widget)
-        nav_layout.setContentsMargins(0, 8, 0, 8)
-        nav_layout.setSpacing(0)
-        self.nav_group = QButtonGroup(self)
-        self.nav_group.setExclusive(True)
-        section = None
-        for key, text, glyph, permission, new_section in NAV_ITEMS:
-            if permission != "view" and not has_permission(self.actor.role, permission):
-                continue
-            if new_section and new_section != section:
-                section = new_section
-                caption = label(new_section, "Muted")
-                caption.setContentsMargins(20, 12, 8, 4)
-                nav_layout.addWidget(caption)
-            nav = QPushButton(f"  {glyph}    {text}")
-            nav.setObjectName("Nav")
-            nav.setCheckable(True)
-            nav.setCursor(Qt.PointingHandCursor)
-            nav.clicked.connect(lambda _checked=False, target=key: self._show_page(target))
-            self.nav_group.addButton(nav)
-            self.nav_buttons[key] = nav
-            nav_layout.addWidget(nav)
-        nav_layout.addStretch(1)
-        scroll.setWidget(nav_widget)
-        layout.addWidget(scroll, 1)
-        user_box = QFrame()
-        user_box.setStyleSheet(
-            f"background: {theme.SURFACE}; border-top: 1px solid {theme.BORDER_SOFT};"
-        )
-        user_layout = QVBoxLayout(user_box)
-        user_layout.setContentsMargins(18, 12, 18, 14)
-        user_layout.setSpacing(4)
-        self.user_name = label(self.actor.display_name, "SectionTitle")
-        self.user_role = label(
-            ROLE_LABELS.get(self.actor.role, self.actor.role), "Muted"
-        )
-        lock = button("LOCK SESSION", ghost=True)
-        lock.clicked.connect(self._lock)
-        user_layout.addWidget(self.user_name)
-        user_layout.addWidget(self.user_role)
-        user_layout.addWidget(lock)
-        layout.addWidget(user_box)
-        return sidebar
-
-    def _topbar(self) -> QWidget:
-        top = QFrame()
-        top.setObjectName("TopBar")
-        top.setFixedHeight(64)
-        layout = QHBoxLayout(top)
-        layout.setContentsMargins(24, 8, 22, 8)
+    def _appbar(self) -> QWidget:
+        bar = QFrame()
+        bar.setObjectName("AppBar")
+        bar.setFixedHeight(64)
+        layout = QHBoxLayout(bar)
+        layout.setContentsMargins(16, 8, 16, 8)
         layout.setSpacing(12)
-        self.breadcrumb = label("ARMORY / DASHBOARD", "Muted")
-        layout.addWidget(self.breadcrumb)
+
+        logo_path = config.resource_path("logo.png")
+        if logo_path.exists():
+            pixmap = QPixmap(str(logo_path))
+            if not pixmap.isNull():
+                image = QLabel()
+                image.setPixmap(
+                    pixmap.scaled(
+                        QSize(38, 34), Qt.KeepAspectRatio, Qt.SmoothTransformation
+                    )
+                )
+                image.setFixedSize(38, 34)
+                image.setAlignment(Qt.AlignCenter)
+                layout.addWidget(image)
+
+        brand = QVBoxLayout()
+        brand.setSpacing(0)
+        brand.addWidget(label("TOWEMS", "AppBarTitle"))
+        brand.addWidget(label("ARMORY MANAGEMENT · DESKTOP", "AppBarSubtitle"))
+        layout.addLayout(brand)
+
+        divider = QFrame()
+        divider.setObjectName("ToolbarSeparator")
+        divider.setFixedSize(1, 34)
+        layout.addWidget(divider)
+        self.page_name = label("Dashboard", "AppBarPageName")
+        self.page_name.setMinimumWidth(160)
+        layout.addWidget(self.page_name)
         layout.addStretch(1)
+
         self.clock = label("", "Muted")
         layout.addWidget(self.clock)
         self.sync_badge = badge("LOCAL LEDGER", "ok")
         layout.addWidget(self.sync_badge)
-        self.top_user = label(self.actor.display_name, "Badge")
-        layout.addWidget(self.top_user)
-        return top
+
+        initials = "".join(
+            part[:1] for part in self.actor.display_name.split()[:2]
+        ).upper() or "A"
+        avatar = QLabel(initials)
+        avatar.setObjectName("Avatar")
+        avatar.setAlignment(Qt.AlignCenter)
+        avatar.setFixedSize(32, 32)
+        layout.addWidget(avatar)
+
+        user = QVBoxLayout()
+        user.setSpacing(0)
+        self.top_user = label(self.actor.display_name, "TopUserName")
+        self.top_user.setToolTip(self.actor.display_name)
+        self.top_user.setMaximumWidth(170)
+        user.addWidget(self.top_user)
+        user.addWidget(label(ROLE_LABELS.get(self.actor.role, self.actor.role), "Muted"))
+        layout.addLayout(user)
+
+        lock = button("LOCK", ghost=True)
+        lock.setToolTip("Lock the local session")
+        lock.clicked.connect(self._lock)
+        layout.addWidget(lock)
+        return bar
+
+    def _toolbar(self) -> QWidget:
+        bar = QFrame()
+        bar.setObjectName("Toolbar")
+        bar.setFixedHeight(78)
+        layout = QHBoxLayout(bar)
+        layout.setContentsMargins(14, 3, 14, 3)
+        layout.setSpacing(2)
+        self.nav_group = QButtonGroup(self)
+        self.nav_group.setExclusive(True)
+        label_font = QFont("Segoe UI", 8)
+        label_font.setWeight(QFont.DemiBold)
+        metrics = QFontMetrics(label_font)
+        section = None
+        for key, title, short, permission, new_section in NAV_ITEMS:
+            if permission != "view" and not has_permission(self.actor.role, permission):
+                continue
+            if new_section and new_section != section:
+                section = new_section
+                if self.nav_buttons:
+                    layout.addSpacing(6)
+                    divider = QFrame()
+                    divider.setObjectName("ToolbarSeparator")
+                    divider.setFixedSize(1, 36)
+                    layout.addWidget(divider)
+                    layout.addSpacing(6)
+            nav = QToolButton()
+            nav.setObjectName("ToolItem")
+            nav.setText(short)
+            nav.setToolTip(title)
+            nav.setIcon(toolbar_icon(key))
+            nav.setIconSize(QSize(26, 26))
+            nav.setToolButtonStyle(Qt.ToolButtonTextUnderIcon)
+            nav.setCheckable(True)
+            nav.setCursor(Qt.PointingHandCursor)
+            nav.setFont(label_font)
+            nav.setMinimumWidth(max(72, metrics.horizontalAdvance(short) + 24))
+            nav.setFixedHeight(68)
+            nav.clicked.connect(
+                lambda _checked=False, target=key: self._show_page(target)
+            )
+            self.nav_group.addButton(nav)
+            self.nav_buttons[key] = nav
+            layout.addWidget(nav)
+        layout.addStretch(1)
+        return bar
 
     # -- navigation ---------------------------------------------------------
 
@@ -229,7 +245,7 @@ class MainWindow(QMainWindow):
         if button_ is not None:
             button_.setChecked(True)
         title = next((item[1] for item in NAV_ITEMS if item[0] == key), key)
-        self.breadcrumb.setText(f"ARMORY / {title.upper()}")
+        self.page_name.setText(title)
 
     def _data_changed(self):
         self._refresh_status()
@@ -297,6 +313,9 @@ class MainWindow(QMainWindow):
             self._lock()
 
     def _lock(self):
+        dashboard = self.pages.get("dashboard")
+        if dashboard is not None:
+            dashboard.camera.stop()
         dialog = LoginDialog(self, username=self.actor.username, locked=True)
         if dialog.exec() != QDialog.Accepted or dialog.user is None:
             self.close()
@@ -313,6 +332,10 @@ class MainWindow(QMainWindow):
         self.actor = dialog.user
         self.last_activity = datetime.now()
         self.top_user.setText(self.actor.display_name)
+        if self.current_key == "dashboard":
+            dashboard = self.pages.get("dashboard")
+            if dashboard is not None:
+                dashboard.camera.start()
 
     # -- synchronization ----------------------------------------------------
 
@@ -365,7 +388,7 @@ class MainWindow(QMainWindow):
         if "sync" in self.pages:
             self.pages["sync"].set_running(False)
             self.pages["sync"].update_result(result)
-        for key in ("dashboard", "firearms", "ammunition", "personnel", "assignments", "transactions", "return"):
+        for key in ("dashboard", "firearms", "ammunition", "assignments", "transactions", "return"):
             if key in self.pages and key == self.current_key:
                 self.pages[key].refresh()
         self._refresh_status()
@@ -444,6 +467,9 @@ class MainWindow(QMainWindow):
             )
             event.ignore()
             return
+        dashboard = self.pages.get("dashboard")
+        if dashboard is not None:
+            dashboard.camera.stop()
         self.clock_timer.stop()
         self.schedule_timer.stop()
         super().closeEvent(event)

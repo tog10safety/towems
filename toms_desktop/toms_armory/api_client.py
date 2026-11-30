@@ -2,9 +2,9 @@
 
 Only the refresh token is persisted, and only in the operating system's
 credential vault (Windows Credential Manager through ``keyring``).  Access
-tokens stay in memory.  The central application remains the authority for
-personnel, mission orders and designation state; this client uploads local
-accountability transactions and pulls the scoped reference snapshot.
+tokens stay in memory.  The central application remains the authority for all
+reference data; this client pulls the scoped snapshot and uploads only the
+accountability transactions recorded on the desktop.
 """
 
 from __future__ import annotations
@@ -202,6 +202,59 @@ class TowemsClient:
             self.tokens.refresh = str(data["refresh"])
             self._save_refresh(self.tokens.refresh)
 
+    def activate_enrollment(
+        self,
+        token: str,
+        *,
+        machine_id: str,
+        machine_name: str = "",
+        app_version: str = "",
+    ) -> dict:
+        """Redeem the signed one-time unit token on a fresh installation.
+
+        This is deliberately outside the authenticated API surface: the
+        desktop has no TOWEMS account before activation. The server verifies
+        the signature and atomically consumes the token.
+        """
+        token = str(token or "").strip()
+        machine_id = str(machine_id or "").strip()
+        if not token:
+            raise ApiError("Enter the activation token from Armory Management.")
+        if not machine_id:
+            raise ApiError("This workstation could not be identified.")
+        payload = {
+            "token": token,
+            "machine_id": machine_id,
+            "machine_name": str(machine_name or "").strip(),
+            "app_version": str(app_version or config.APP_VERSION).strip(),
+        }
+        try:
+            response = self.session.post(
+                f"{self.base_url}/armory/desktop-installer/activate/",
+                json=payload,
+                timeout=self.timeout,
+            )
+        except requests.RequestException as exc:
+            raise NetworkError(f"Cannot reach TOWEMS: {exc}") from exc
+        if not response.ok:
+            raise ApiError(
+                _error_message(response),
+                status=response.status_code,
+                payload=response,
+            )
+        try:
+            data = response.json()
+        except ValueError as exc:
+            raise ApiError("TOWEMS returned an unexpected activation response.") from exc
+        if (
+            not isinstance(data, dict)
+            or not data.get("activated")
+            or not isinstance(data.get("unit"), dict)
+            or not data["unit"].get("id")
+        ):
+            raise ApiError("TOWEMS did not confirm the unit activation.")
+        return data
+
     # -- transport ----------------------------------------------------------
 
     def _headers(self) -> dict:
@@ -257,69 +310,15 @@ class TowemsClient:
 
     # -- central reference --------------------------------------------------
 
-    def snapshot(self) -> dict:
-        data = self.request("GET", "armory/sync/snapshot/")
+    def snapshot(self, unit_id: int | None = None) -> dict:
+        params = {"unit": int(unit_id)} if unit_id else None
+        data = self.request("GET", "armory/sync/snapshot/", params=params)
         if not isinstance(data, dict) or data.get("schema") != 1:
             raise ApiError("TOWEMS returned an unsupported synchronization snapshot.")
         return data
-
-    def create_firearm(self, payload: dict) -> dict:
-        return self.request("POST", "armory/firearms/", json_body=payload)
-
-    def create_ammunition(self, payload: dict) -> dict:
-        return self.request("POST", "armory/ammunition/", json_body=payload)
-
-    def assignments(self, personnel_remote_id: int, active: str = "all") -> list[dict]:
-        data = self.request(
-            "GET",
-            "armory/assignments/",
-            params={"personnel": personnel_remote_id, "active": active, "page_size": 200},
-        )
-        if isinstance(data, dict):
-            return list(data.get("results") or [])
-        return list(data or [])
-
-    def assign(
-        self,
-        *,
-        personnel: int,
-        client_uuid: str,
-        rifle_firearm_id: str = "",
-        pistol_firearm_id: str = "",
-        notes: str = "",
-    ) -> list[dict]:
-        data = self.request(
-            "POST",
-            "armory/assignments/assign/",
-            json_body={
-                "personnel": personnel,
-                "client_uuid": client_uuid,
-                "rifle_firearm_id": rifle_firearm_id,
-                "pistol_firearm_id": pistol_firearm_id,
-                "notes": notes,
-            },
-        )
-        return list(data or [])
-
-    def release_assignment(self, remote_id: int, reason: str = "") -> dict:
-        return self.request(
-            "POST",
-            f"armory/assignments/{int(remote_id)}/release/",
-            json_body={"reason": reason or "Released by offline armory"},
-        )
 
     def issue(self, payload: dict) -> dict:
         return self.request("POST", "armory/issuances/", json_body=payload)
 
     def return_firearms(self, payload: dict) -> dict:
         return self.request("POST", "armory/returns/", json_body=payload)
-
-    def inspect_firearm(self, remote_id: int, payload: dict) -> dict:
-        return self.request(
-            "POST", f"armory/firearms/{int(remote_id)}/inspect/", json_body=payload
-        )
-
-    def adjust_ammunition(self, remote_id: int, payload: dict) -> dict:
-        return self.request(
-            "POST", f"armory/ammunition/{int(remote_id)}/adjust/", json_body=payload
-        )

@@ -39,6 +39,20 @@ class CanProcessArmory(BasePermission):
         )
 
 
+class IsDesktopArmoryClient(BasePermission):
+    """Withdrawals and deposits are entered only in TOWEMS Armory Desktop."""
+
+    message = (
+        "Firearm withdrawals and deposits are recorded only through TOWEMS "
+        "Armory Desktop."
+    )
+
+    def has_permission(self, request, view):
+        return str(request.META.get("HTTP_USER_AGENT") or "").startswith(
+            "TOWEMS-Armory-Desktop/"
+        )
+
+
 class ArmoryInventoryPermission(BasePermission):
     """Read with view_armory; every mutation needs manage_armory."""
 

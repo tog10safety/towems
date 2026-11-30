@@ -1,11 +1,11 @@
 """Synchronization engine for the offline armory.
 
-The central TOWEMS server is authoritative for people, units, missions and
-designation state.  The desktop is authoritative for the accountability events
-it recorded while offline.  Uploads therefore run before the full reference
-merge, so a local custody change is not overwritten by a stale snapshot.  Every
-operation is idempotent through its UUID; queue rows and local transactions are
-retained after a successful upload.
+The central TOWEMS server is authoritative for all reference data: units,
+people, missions, firearms, ammunition and designations.  The desktop provides a
+read-only working copy of those records and uploads only the accountability
+transactions it records: issuances and returns.  Every operation is idempotent
+through its UUID; queue rows and local transactions are retained after a
+successful upload.
 """
 
 from __future__ import annotations
@@ -42,7 +42,7 @@ from .models import (
     Unit,
     now,
 )
-from .services import active_assignments
+from .services import local_armory_unit
 
 
 @dataclass
@@ -162,7 +162,18 @@ class SyncService:
                         "No saved TOWEMS session. Enter the synchronization password once "
                         "to provision this computer."
                     )
-                snapshot = client.snapshot()
+                local_unit = local_armory_unit(session)
+                linked = bool(local_unit and local_unit.remote_id)
+                snapshot = client.snapshot(
+                    local_unit.remote_id if linked else None
+                )
+                local_unit = self._bind_armory_unit(session, snapshot, local_unit)
+                if not linked:
+                    # The unfiltered snapshot was used only to identify this
+                    # desktop's unit. Re-read with the exact unit filter so no
+                    # other unit is stored locally.
+                    snapshot = client.snapshot(local_unit.remote_id)
+                snapshot = self._scope_snapshot(snapshot, local_unit.remote_id)
                 self._bootstrap_reference(session, snapshot)
                 session.flush()
 
@@ -172,7 +183,9 @@ class SyncService:
                 result.warnings = warnings
                 session.flush()
 
-                final_snapshot = client.snapshot()
+                final_snapshot = self._scope_snapshot(
+                    client.snapshot(local_unit.remote_id), local_unit.remote_id
+                )
                 result.downloaded = self._merge_snapshot(session, final_snapshot)
                 result.status = "partial" if errors else "success"
                 result.message = (
@@ -222,8 +235,142 @@ class SyncService:
 
     # -- bootstrap ----------------------------------------------------------
 
+    def _bind_armory_unit(
+        self, session: Session, snapshot: dict, local: Unit | None
+    ) -> Unit:
+        """Resolve this desktop to exactly one central armory unit.
+
+        The local unit is configured during first-run setup. It is linked by an
+        existing remote id, or by a unique acronym/name match in the account's
+        scoped snapshot. Ambiguity fails the sync rather than risking a
+        transaction against another unit.
+        """
+        rows = [
+            row
+            for row in snapshot.get("units") or []
+            if isinstance(row, dict) and int(row.get("id") or 0)
+        ]
+        selected: dict | None = None
+        if local is None:
+            if len(rows) != 1:
+                raise ApiError(
+                    "This desktop has no local armory unit. Complete first-run setup "
+                    "before synchronizing."
+                )
+            selected = rows[0]
+            local = Unit(
+                name=str(selected.get("name") or "Unit").strip(),
+                acronym=str(selected.get("acronym") or "").strip(),
+            )
+            session.add(local)
+        elif local.remote_id:
+            selected = next(
+                (
+                    row
+                    for row in rows
+                    if int(row.get("id") or 0) == int(local.remote_id)
+                ),
+                None,
+            )
+            if selected is None:
+                raise ApiError(
+                    f"The configured unit {local.label()} is no longer in the "
+                    "TOWEMS armory snapshot."
+                )
+        else:
+            acronym = str(local.acronym or "").strip().casefold()
+            name = str(local.name or "").strip().casefold()
+            matches = [
+                row
+                for row in rows
+                if (
+                    acronym
+                    and str(row.get("acronym") or "").strip().casefold() == acronym
+                )
+                or (
+                    name
+                    and str(row.get("name") or "").strip().casefold() == name
+                )
+            ]
+            if len(matches) == 1:
+                selected = matches[0]
+            elif len(rows) == 1:
+                selected = rows[0]
+            else:
+                raise ApiError(
+                    f"The local armory unit {local.label()} does not match a unique "
+                    "TOWEMS unit. Align its name or acronym with the intended unit "
+                    "before synchronizing; the desktop never operates on another unit."
+                )
+        assert selected is not None
+        local.remote_id = int(selected["id"])
+        local.name = str(selected.get("name") or local.name).strip()
+        local.acronym = str(selected.get("acronym") or local.acronym).strip()
+        local.parent_remote_id = selected.get("parent_id")
+        session.flush()
+        db.set_setting(session, "armory_unit_id", local.id)
+        return local
+
+    @staticmethod
+    def _scope_snapshot(snapshot: dict, unit_id: int) -> dict:
+        """Keep one unit's rows even if an older server ignores the filter."""
+        remote_unit = int(unit_id)
+        units = [
+            row
+            for row in snapshot.get("units") or []
+            if isinstance(row, dict) and int(row.get("id") or 0) == remote_unit
+        ]
+        personnel = [
+            row
+            for row in snapshot.get("personnel") or []
+            if isinstance(row, dict)
+            and int(row.get("unit_id") or row.get("unit") or 0) == remote_unit
+        ]
+        person_ids = {int(row.get("id") or 0) for row in personnel}
+        firearms = [
+            row
+            for row in snapshot.get("firearms") or []
+            if isinstance(row, dict)
+            and int(row.get("assigned_unit") or 0) == remote_unit
+        ]
+        firearm_ids = {int(row.get("id") or 0) for row in firearms}
+        ammunition = [
+            row
+            for row in snapshot.get("ammunition") or []
+            if isinstance(row, dict)
+            and int(row.get("owning_unit") or 0) == remote_unit
+        ]
+        assignments = [
+            row
+            for row in snapshot.get("assignments") or []
+            if isinstance(row, dict)
+            and int((row.get("firearm") or {}).get("id") or 0) in firearm_ids
+            and int(row.get("user") or 0) in person_ids
+        ]
+        missions = []
+        for row in snapshot.get("missions") or []:
+            if not isinstance(row, dict) or int(row.get("unit") or 0) != remote_unit:
+                continue
+            mission = dict(row)
+            mission["personnel"] = [
+                roster
+                for roster in row.get("personnel") or []
+                if isinstance(roster, dict)
+                and int(roster.get("personnel") or 0) in person_ids
+            ]
+            missions.append(mission)
+        return {
+            **snapshot,
+            "units": units,
+            "personnel": personnel,
+            "firearms": firearms,
+            "ammunition": ammunition,
+            "assignments": assignments,
+            "missions": missions,
+        }
+
     def _bootstrap_reference(self, session: Session, snapshot: dict) -> None:
-        """Map units and people before any local record is uploaded."""
+        """Map the selected unit and its people before any record is uploaded."""
         self._merge_units(session, snapshot.get("units") or [])
         self._merge_personnel(
             session, snapshot.get("personnel") or [], deactivate=False
@@ -251,21 +398,23 @@ class SyncService:
         uploaded = 0
         errors: list[dict] = []
         warnings: list[str] = []
+        # TOWEMS is the sole place where inventory, personnel and designations
+        # are created or changed.  The desktop uploads accountability events
+        # only; stale reference actions from an older installation are failed
+        # rather than written back to the central register.
         handlers = {
-            "firearm.create": self._push_firearm,
-            "ammunition.create": self._push_ammunition,
-            "assignment.set": self._push_assignment_state,
             "transaction.issue": self._push_issue,
             "transaction.return": self._push_return,
-            "inspection.create": self._push_inspection,
-            "ammunition.adjust": self._push_adjustment,
         }
         for row in rows:
             handler = handlers.get(row.action)
             if handler is None:
                 row.state = "failed"
                 row.attempts += 1
-                row.last_error = f"No uploader is defined for {row.action}."
+                row.last_error = (
+                    f"{row.action} is maintained in the TOWEMS web application; "
+                    "the desktop cannot upload reference-data changes."
+                )
                 errors.append({"action": row.action, "error": row.last_error})
                 continue
             try:
@@ -316,190 +465,6 @@ class SyncService:
 
     # -- individual uploaders ----------------------------------------------
 
-    def _push_firearm(self, session: Session, client: TowemsClient, row: SyncQueue) -> None:
-        firearm = session.get(Firearm, int(_payload(row).get("firearm_id") or 0))
-        if firearm is None:
-            raise ApiError("The local firearm no longer exists.")
-        if firearm.remote_id:
-            return
-        unit = session.get(Unit, firearm.assigned_unit_id)
-        if unit is None or unit.remote_id is None:
-            raise ApiError(
-                "The firearm's armory unit is not linked to TOWEMS. Synchronize the "
-                "unit reference before registering firearms."
-            )
-        payload = {
-            "serial_number": firearm.serial_number,
-            "butt_number": firearm.butt_number,
-            "firearm_type": firearm.firearm_type,
-            "manufacturer": firearm.manufacturer,
-            "model": firearm.model,
-            "caliber": firearm.caliber,
-            "date_acquired": firearm.date_acquired.isoformat()
-            if firearm.date_acquired
-            else None,
-            "acquisition_reference": firearm.acquisition_reference,
-            "condition_status": firearm.condition_status,
-            "assigned_unit": unit.remote_id,
-            "storage_location": firearm.storage_location,
-            "remarks": firearm.remarks,
-        }
-        data = client.create_firearm(payload)
-        if not isinstance(data, dict) or not data.get("id"):
-            raise ApiError("TOWEMS did not return the registered firearm.")
-        firearm.remote_id = int(data["id"])
-        firearm.firearm_id = str(data.get("firearm_id") or firearm.firearm_id)
-        firearm.synced_at = now()
-        firearm.sync_state = "synced"
-        session.flush()
-
-    def _push_ammunition(
-        self, session: Session, client: TowemsClient, row: SyncQueue
-    ) -> None:
-        lot = session.get(Ammunition, int(_payload(row).get("ammunition_id") or 0))
-        if lot is None:
-            raise ApiError("The local ammunition lot no longer exists.")
-        if lot.remote_id:
-            return
-        unit = session.get(Unit, lot.owning_unit_id)
-        if unit is None or unit.remote_id is None:
-            raise ApiError(
-                "The ammunition lot's owning unit is not linked to TOWEMS."
-            )
-        custodian = (
-            session.get(Personnel, lot.responsible_custodian_id)
-            if lot.responsible_custodian_id
-            else None
-        )
-        payload = {
-            "nomenclature": lot.nomenclature,
-            "caliber": lot.caliber,
-            "ammunition_type": lot.ammunition_type,
-            "lot_number": lot.lot_number,
-            "unit_of_measure": lot.unit_of_measure,
-            "quantity_received": lot.quantity_received,
-            "serviceability": lot.serviceability,
-            "storage_location": lot.storage_location,
-            "date_received": lot.date_received.isoformat() if lot.date_received else None,
-            "expiration_date": lot.expiration_date.isoformat()
-            if lot.expiration_date
-            else None,
-            "responsible_custodian": custodian.remote_id
-            if custodian and custodian.remote_id
-            else None,
-            "owning_unit": unit.remote_id,
-            "remarks": lot.remarks,
-        }
-        data = client.create_ammunition(payload)
-        if not isinstance(data, dict) or not data.get("id"):
-            raise ApiError("TOWEMS did not return the registered ammunition lot.")
-        lot.remote_id = int(data["id"])
-        lot.ammunition_id = str(data.get("ammunition_id") or lot.ammunition_id)
-        session.flush()
-
-    def _push_assignment_state(
-        self, session: Session, client: TowemsClient, row: SyncQueue
-    ) -> None:
-        payload = _payload(row)
-        person = session.get(Personnel, int(payload.get("personnel_id") or 0))
-        if person is None:
-            raise ApiError("The local personnel record no longer exists.")
-        if person.remote_id is None:
-            raise ApiError(
-                f"{person.full_name} is a local-only record and is not linked to TOWEMS. "
-                "Create the person in TOWEMS, then synchronize before uploading designations."
-            )
-        desired = {
-            item.assignment_type: item.firearm
-            for item in active_assignments(session, person.id)
-        }
-        for kind, weapon in desired.items():
-            if weapon.remote_id is None:
-                raise ApiError(
-                    f"{weapon.firearm_id} is not linked to TOWEMS yet; its registration "
-                    "must upload before the designation."
-                )
-        central = client.assignments(person.remote_id, active="1")
-        central_by_type = {
-            item.get("assignment_type"): item
-            for item in central
-            if item.get("assignment_type") and item.get("is_active")
-        }
-        notes = str(payload.get("notes") or "").strip()
-        assigned_rows: list[dict] = []
-        if desired:
-            response = client.assign(
-                personnel=person.remote_id,
-                client_uuid=row.uuid,
-                rifle_firearm_id=desired["rifle"].firearm_id if "rifle" in desired else "",
-                pistol_firearm_id=desired["pistol"].firearm_id if "pistol" in desired else "",
-                notes=notes,
-            )
-            assigned_rows = response
-        for kind, current in list(central_by_type.items()):
-            if kind in desired:
-                continue
-            if current.get("id"):
-                client.release_assignment(
-                    int(current["id"]),
-                    reason=notes or f"Designation removed on offline armory ({kind})",
-                )
-        for item in assigned_rows:
-            if item.get("assignment_type") and item.get("is_active"):
-                central_by_type[item["assignment_type"]] = item
-        for kind, weapon in desired.items():
-            remote = central_by_type.get(kind)
-            if remote is None:
-                raise ApiError(
-                    f"TOWEMS did not confirm the {kind} designation for {person.full_name}."
-                )
-            local = next(
-                (
-                    candidate
-                    for candidate in active_assignments(session, person.id)
-                    if candidate.assignment_type == kind
-                ),
-                None,
-            )
-            if local is not None:
-                local.remote_id = int(remote["id"]) if remote.get("id") else None
-                local.sync_state = "synced"
-                local.synced_at = now()
-        for kind, current in central_by_type.items():
-            if kind in desired:
-                continue
-            for local_assignment in active_assignments(session, person.id):
-                if (
-                    local_assignment.assignment_type == kind
-                    and local_assignment.remote_id is None
-                ):
-                    local_assignment.remote_id = (
-                        int(current["id"]) if current.get("id") else None
-                    )
-        for candidate in session.scalars(
-            select(Assignment).where(
-                Assignment.personnel_id == person.id,
-                Assignment.is_active.is_(False),
-                Assignment.remote_id.is_(None),
-            )
-        ):
-            matching = next(
-                (
-                    item
-                    for item in central
-                    if not item.get("is_active")
-                    and item.get("assignment_type") == candidate.assignment_type
-                    and (item.get("firearm") or {}).get("firearm_id")
-                    == candidate.firearm.firearm_id
-                ),
-                None,
-            )
-            if matching and matching.get("id"):
-                candidate.remote_id = int(matching["id"])
-                candidate.sync_state = "synced"
-                candidate.synced_at = now()
-        session.flush()
-
     def _push_issue(self, session: Session, client: TowemsClient, row: SyncQueue) -> None:
         transaction = session.get(
             Transaction, int(_payload(row).get("transaction_id") or 0)
@@ -508,6 +473,22 @@ class SyncService:
             raise ApiError("The queued issuance no longer exists locally.")
         if transaction.remote_id:
             return
+        local_unit = local_armory_unit(session)
+        if local_unit is None or transaction.unit_id != local_unit.id:
+            raise ApiError(
+                "This issuance belongs to another armory unit and cannot be uploaded "
+                "from this desktop."
+            )
+        if transaction.personnel is not None and transaction.personnel.unit_id != local_unit.id:
+            raise ApiError(
+                "The receiving person belongs to another armory unit; this issuance "
+                "cannot be uploaded from this desktop."
+            )
+        if transaction.mission is not None and transaction.mission.unit_id != local_unit.id:
+            raise ApiError(
+                "The linked Mission Order belongs to another armory unit; this "
+                "issuance cannot be uploaded from this desktop."
+            )
         if transaction.personnel is None or transaction.personnel.remote_id is None:
             raise ApiError(
                 "The receiving person is not linked to TOWEMS; this issuance remains "
@@ -522,6 +503,12 @@ class SyncService:
         ammunition = []
         for line in transaction.lines:
             if line.firearm_id:
+                firearm = session.get(Firearm, line.firearm_id)
+                if firearm is None or firearm.assigned_unit_id != local_unit.id:
+                    raise ApiError(
+                        "A firearm on this issuance belongs to another armory unit "
+                        "and cannot be uploaded from this desktop."
+                    )
                 firearms.append(
                     {
                         "firearm_id": line.firearm_id_snapshot,
@@ -532,7 +519,12 @@ class SyncService:
                 )
             elif line.ammunition_id:
                 lot = session.get(Ammunition, line.ammunition_id)
-                if lot is None or lot.remote_id is None:
+                if lot is None or lot.owning_unit_id != local_unit.id:
+                    raise ApiError(
+                        "Ammunition on this issuance belongs to another armory unit "
+                        "and cannot be uploaded from this desktop."
+                    )
+                if lot.remote_id is None:
                     raise ApiError(
                         f"Ammunition {line.ammunition_name} is not linked to TOWEMS."
                     )
@@ -579,11 +571,22 @@ class SyncService:
             raise ApiError("The queued return no longer exists locally.")
         if transaction.remote_id:
             return
+        local_unit = local_armory_unit(session)
+        if local_unit is None or transaction.unit_id != local_unit.id:
+            raise ApiError(
+                "This return belongs to another armory unit and cannot be uploaded "
+                "from this desktop."
+            )
         issuance = session.get(Transaction, transaction.return_of_id)
         if issuance is None or issuance.remote_id is None:
             raise ApiError(
                 "The original issuance has not reached TOWEMS yet. The return remains "
                 "queued and will upload after the issuance succeeds."
+            )
+        if issuance.unit_id != local_unit.id:
+            raise ApiError(
+                "The original issuance belongs to another armory unit; this return "
+                "cannot be uploaded from this desktop."
             )
         original_firearms = {
             line.id: line
@@ -599,6 +602,12 @@ class SyncService:
             returned = return_firearms.get(original_line_id)
             if returned is None:
                 raise ApiError("A return firearm line is missing from the local record.")
+            firearm = session.get(Firearm, original.firearm_id)
+            if firearm is None or firearm.assigned_unit_id != local_unit.id:
+                raise ApiError(
+                    "A firearm on this return belongs to another armory unit and "
+                    "cannot be uploaded from this desktop."
+                )
             firearms.append(
                 {
                     "firearm_id": original.firearm_id_snapshot,
@@ -611,6 +620,12 @@ class SyncService:
         for original in issuance.lines:
             if not original.ammunition_id:
                 continue
+            lot = session.get(Ammunition, original.ammunition_id)
+            if lot is None or lot.owning_unit_id != local_unit.id:
+                raise ApiError(
+                    "Ammunition on this return belongs to another armory unit and "
+                    "cannot be uploaded from this desktop."
+                )
             if original.remote_id is None:
                 raise ApiError(
                     "An original ammunition line has no TOWEMS id; synchronize the "
@@ -691,81 +706,6 @@ class SyncService:
                 )
             if local is not None and local.remote_id is None:
                 local.remote_id = int(remote["id"])
-
-    def _push_inspection(
-        self, session: Session, client: TowemsClient, row: SyncQueue
-    ) -> None:
-        inspection = session.get(
-            Inspection, int(_payload(row).get("inspection_id") or 0)
-        )
-        if inspection is None:
-            raise ApiError("The queued inspection no longer exists locally.")
-        if inspection.remote_id:
-            return
-        firearm = session.get(Firearm, inspection.firearm_id)
-        if firearm is None or firearm.remote_id is None:
-            raise ApiError(
-                "The inspected firearm has not reached TOWEMS yet. The inspection "
-                "will upload after the firearm registration."
-            )
-        data = client.inspect_firearm(
-            firearm.remote_id,
-            {
-                "client_uuid": inspection.uuid,
-                "condition_status": inspection.condition_status,
-                "remarks": inspection.remarks or "",
-                "inspected_at": inspection.inspected_at.isoformat()
-                if inspection.inspected_at
-                else None,
-                "next_inspection_date": inspection.next_inspection_date.isoformat()
-                if inspection.next_inspection_date
-                else None,
-            },
-        )
-        remote = (data or {}).get("inspection") if isinstance(data, dict) else None
-        if not isinstance(remote, dict) or not remote.get("id"):
-            raise ApiError("TOWEMS did not return the saved inspection.")
-        inspection.remote_id = int(remote["id"])
-        inspection.sync_state = "synced"
-        inspection.synced_at = now()
-        session.flush()
-
-    def _push_adjustment(
-        self, session: Session, client: TowemsClient, row: SyncQueue
-    ) -> None:
-        payload = _payload(row)
-        transaction = session.get(Transaction, int(payload.get("transaction_id") or 0))
-        if transaction is None:
-            raise ApiError("The queued ammunition adjustment no longer exists.")
-        if transaction.remote_id:
-            return
-        line = next((line for line in transaction.lines if line.ammunition_id), None)
-        if line is None:
-            raise ApiError("The adjustment has no ammunition line.")
-        lot = session.get(Ammunition, line.ammunition_id)
-        if lot is None or lot.remote_id is None:
-            raise ApiError(
-                "The ammunition lot has not reached TOWEMS yet. The adjustment will "
-                "upload after the lot registration."
-            )
-        data = client.adjust_ammunition(
-            lot.remote_id,
-            {
-                "client_uuid": transaction.uuid,
-                "stock_balance": int(payload.get("stock_balance", lot.stock_balance)),
-                "reason": str(payload.get("reason") or transaction.discrepancy_notes or "")
-                or "Offline stock adjustment",
-                "supporting_documents": transaction.supporting_documents or "",
-            },
-        )
-        remote = (data or {}).get("transaction") if isinstance(data, dict) else None
-        if not isinstance(remote, dict) or not remote.get("id"):
-            raise ApiError("TOWEMS did not return the saved adjustment.")
-        transaction.remote_id = int(remote["id"])
-        transaction.remote_reference = str(remote.get("reference_number") or "")
-        transaction.sync_state = "synced"
-        transaction.synced_at = now()
-        session.flush()
 
     # -- reference merge ----------------------------------------------------
 
@@ -899,6 +839,9 @@ class SyncService:
                     person.middle_name = middle
                 if last:
                     person.last_name = last
+            card_number = str(row.get("armory_id_number") or "").strip().upper()
+            if card_number:
+                person.armory_card_number = card_number
             person.rank = str(row.get("rank") or person.rank or "").strip()
             person.branch_of_service = str(
                 row.get("branch_of_service") or person.branch_of_service or ""
@@ -906,7 +849,7 @@ class SyncService:
             person.contact_number = str(
                 row.get("contact_number") or person.contact_number or ""
             ).strip()
-            unit = unit_by_remote.get(row.get("unit_id"))
+            unit = unit_by_remote.get(row.get("unit_id") or row.get("unit"))
             if unit is not None:
                 person.unit_id = unit.id
             if _truthy(row.get("is_active")):
@@ -976,6 +919,11 @@ class SyncService:
             firearm.manufacturer = str(row.get("manufacturer") or "")
             firearm.model = str(row.get("model") or "")
             firearm.caliber = str(row.get("caliber") or "")
+            firearm.basic_load_rounds = int(row.get("basic_load_rounds") or 0)
+            firearm.basic_load_magazines = int(row.get("basic_load_magazines") or 0)
+            firearm.basic_load_magazine_label = str(
+                row.get("basic_load_magazine_label") or ""
+            )
             firearm.date_acquired = _as_date(row.get("date_acquired"))
             firearm.acquisition_reference = str(
                 row.get("acquisition_reference") or ""

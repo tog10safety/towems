@@ -3,7 +3,7 @@
 from django.urls import path
 from rest_framework.routers import DefaultRouter
 
-from . import views
+from . import desktop_views, views
 
 router = DefaultRouter()
 router.register("armory/firearms", views.FirearmViewSet, basename="armory-firearm")
@@ -15,6 +15,11 @@ urlpatterns = [
     path("armory/dashboard/", views.DashboardView.as_view(), name="armory-dashboard"),
     path("armory/my/", views.MyArmoryView.as_view(), name="armory-my"),
     path("armory/personnel/", views.PersonnelLookupView.as_view(), name="armory-personnel"),
+    path(
+        "armory/personnel/<int:pk>/armory-card/",
+        views.ArmoryCardView.as_view(),
+        name="armory-card",
+    ),
     path(
         "armory/sync/snapshot/",
         views.ArmorySyncSnapshotView.as_view(),
@@ -33,6 +38,36 @@ urlpatterns = [
         "armory/reports/<slug:report_slug>/",
         views.ReportView.as_view(),
         name="armory-report",
+    ),
+    path(
+        "armory/desktop-installer/",
+        desktop_views.DesktopInstallerView.as_view(),
+        name="armory-desktop-installer",
+    ),
+    path(
+        "armory/desktop-installer/download/",
+        desktop_views.DesktopInstallerDownloadView.as_view(),
+        name="armory-desktop-installer-download",
+    ),
+    path(
+        "armory/desktop-installer/enrollment-token/",
+        desktop_views.DesktopEnrollmentTokenView.as_view(),
+        name="armory-desktop-enrollment-token",
+    ),
+    path(
+        "armory/desktop-installer/activate/",
+        desktop_views.DesktopEnrollmentActivateView.as_view(),
+        name="armory-desktop-enrollment-activate",
+    ),
+    path(
+        "armory/desktop-installer/request/",
+        desktop_views.DesktopInstallerRequestView.as_view(),
+        name="armory-desktop-installer-request",
+    ),
+    path(
+        "armory/desktop-installer/decide/",
+        desktop_views.DesktopInstallerDecisionView.as_view(),
+        name="armory-desktop-installer-decide",
     ),
 ]
 urlpatterns += router.urls

@@ -8,7 +8,10 @@ datas = [
     (str(root / "resources" / "logo.png"), "resources"),
     (str(root / "resources" / "logo.ico"), "resources"),
 ]
-hiddenimports = []
+hiddenimports = [
+    "PySide6.QtMultimedia",
+    "PySide6.QtMultimediaWidgets",
+]
 for package in (
     "keyring.backends",
     "keyring.backends.Windows",

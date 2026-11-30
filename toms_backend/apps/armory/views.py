@@ -6,7 +6,7 @@ import datetime as dt
 
 from django.db import transaction as db_transaction
 from django.db.models import F, Q
-from django.http import Http404
+from django.http import Http404, HttpResponse
 from django.shortcuts import get_object_or_404
 from django.utils.dateparse import parse_date
 from rest_framework import status, viewsets
@@ -24,7 +24,7 @@ from apps.core.scoping import accessible_unit_ids
 from apps.legacy.models import Unit
 from apps.ops.models import Mission, MissionPersonnel
 
-from . import reports, services
+from . import id_card, reports, services
 from .models import (
     Ammunition,
     ArmoryTransaction,
@@ -40,12 +40,14 @@ from .permissions import (
     CanManageArmory,
     CanProcessArmory,
     CanViewArmory,
+    IsDesktopArmoryClient,
 )
 from .serializers import (
     AmmunitionSerializer,
     ArmoryTransactionSerializer,
     AssignmentSerializer,
     AssignmentWriteSerializer,
+    DesignationAcknowledgementSerializer,
     FirearmSerializer,
     FirearmSummarySerializer,
     InspectionSerializer,
@@ -87,6 +89,13 @@ class FirearmViewSet(viewsets.ModelViewSet):
     permission_classes = [ArmoryInventoryPermission]
     filterset_fields = []
     search_fields = []
+
+    def get_permissions(self):
+        # The template and the bulk import are write-management tools; a
+        # read-only armory viewer must not be able to download or use them.
+        if self.action in {"import_template", "import_firearms"}:
+            return [IsAuthenticated(), CanManageArmory()]
+        return super().get_permissions()
 
     def get_queryset(self):
         queryset = _firearm_queryset(self.request.user)
@@ -141,6 +150,9 @@ class FirearmViewSet(viewsets.ModelViewSet):
                     "caliber",
                     "assigned_unit_id",
                     "condition_status",
+                    "basic_load_rounds",
+                    "basic_load_magazines",
+                    "basic_load_magazine_label",
                 ],
             ),
             reference=instance.firearm_id,
@@ -162,6 +174,9 @@ class FirearmViewSet(viewsets.ModelViewSet):
                 "condition_status",
                 "storage_location",
                 "assigned_unit_id",
+                "basic_load_rounds",
+                "basic_load_magazines",
+                "basic_load_magazine_label",
             ],
         )
         instance = serializer.save()
@@ -184,6 +199,9 @@ class FirearmViewSet(viewsets.ModelViewSet):
                     "condition_status",
                     "storage_location",
                     "assigned_unit_id",
+                    "basic_load_rounds",
+                    "basic_load_magazines",
+                    "basic_load_magazine_label",
                 ],
             ),
             reference=instance.firearm_id,
@@ -221,6 +239,56 @@ class FirearmViewSet(viewsets.ModelViewSet):
             reference=reference,
             note="Unused firearm registration deleted.",
             request=self.request,
+        )
+
+    @action(detail=False, methods=["get"], url_path="import-template")
+    def import_template(self, request):
+        """Download the firearm bulk-registration workbook."""
+        from apps.armory.firearm_excel import (
+            XLSX_MIME,
+            build_firearm_import_template,
+        )
+
+        unit_ids = services.user_unit_ids(request.user)
+        units = list(
+            Unit.objects.filter(id__in=unit_ids).order_by("name", "acronym")
+        )
+        content = build_firearm_import_template(units=units)
+        response = HttpResponse(content, content_type=XLSX_MIME)
+        response["Content-Disposition"] = (
+            'attachment; filename="TOWEMS-armory-firearm-import-template.xlsx"'
+        )
+        response["Content-Length"] = str(len(content))
+        return response
+
+    @action(detail=False, methods=["post"], url_path="import")
+    def import_firearms(self, request):
+        """Bulk-register firearms from the downloadable .xlsx template."""
+        from apps.armory.firearm_excel import import_firearm_workbook
+        from apps.core.csrf import enforce_csrf
+
+        enforce_csrf(request)
+        result = import_firearm_workbook(
+            request.FILES.get("file"), request.user, request=request
+        )
+        if result["errors"]:
+            return Response(
+                {
+                    "detail": (
+                        "The workbook was not imported. Fix the reported rows and "
+                        "try again."
+                    ),
+                    "created": 0,
+                    "errors": result["errors"],
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        firearms = FirearmSerializer(
+            result["firearms"], many=True, context={"request": request}
+        ).data
+        return Response(
+            {"created": result["created"], "firearms": firearms, "errors": []},
+            status=status.HTTP_201_CREATED,
         )
 
     @action(detail=True, methods=["get"])
@@ -519,6 +587,10 @@ class AssignmentViewSet(viewsets.ReadOnlyModelViewSet):
     def get_permissions(self):
         if self.action in {"assign", "release"}:
             return [IsAuthenticated(), CanManageArmory()]
+        if self.action == "acknowledge":
+            # The designated person acknowledges their own card; no armory
+            # register capability is required for that personal action.
+            return [IsAuthenticated()]
         return [IsAuthenticated(), ArmoryReadOnlyPermission()]
 
     @action(detail=False, methods=["post"])
@@ -571,6 +643,33 @@ class AssignmentViewSet(viewsets.ReadOnlyModelViewSet):
         except services.ArmoryError as exc:
             raise _validation(exc)
         return Response(AssignmentSerializer(assignment).data)
+
+    @action(detail=False, methods=["post"])
+    def acknowledge(self, request):
+        payload = DesignationAcknowledgementSerializer(data=request.data)
+        payload.is_valid(raise_exception=True)
+        try:
+            rows = services.acknowledge_designations(
+                user=request.user,
+                actor=request.user,
+                request=request,
+            )
+        except services.ArmoryError as exc:
+            raise _validation(exc)
+        rows = (
+            PersonnelFirearmAssignment.objects.select_related(
+                "user", "user__unit", "firearm", "firearm__assigned_unit"
+            )
+            .filter(pk__in=[row.pk for row in rows])
+            .order_by("assignment_type")
+        )
+        return Response(
+            {
+                "acknowledged": len(rows),
+                "assignments": AssignmentSerializer(rows, many=True).data,
+                "has_signature": services.has_armory_signature(request.user),
+            }
+        )
 
 
 class TransactionViewSet(viewsets.ReadOnlyModelViewSet):
@@ -631,7 +730,7 @@ class MyArmoryView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
-        assignments = (
+        assignments = list(
             PersonnelFirearmAssignment.objects.select_related(
                 "firearm", "firearm__assigned_unit"
             )
@@ -649,9 +748,17 @@ class MyArmoryView(APIView):
             )
             .order_by("-transaction_at")[:50]
         )
+        has_signature = services.has_armory_signature(request.user)
         return Response(
             {
                 "assignments": AssignmentSerializer(assignments, many=True).data,
+                "has_signature": has_signature,
+                "signature_url": (
+                    "/api/auth/profile/signature/" if has_signature else ""
+                ),
+                "pending_acknowledgement": any(
+                    row.acknowledged_at is None for row in assignments
+                ),
                 "transactions": ArmoryTransactionSerializer(
                     transactions, many=True, context={"request": request}
                 ).data,
@@ -728,6 +835,39 @@ class PersonnelLookupView(APIView):
         return Response({"count": total, "results": results})
 
 
+class ArmoryCardView(APIView):
+    """Download the printable two-sided CR80 armory card for one person."""
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, pk=None):
+        person = get_object_or_404(
+            User.objects.select_related("unit"), pk=pk, is_active=True
+        )
+        if person.id != request.user.id:
+            allowed = can(request.user, roles.CAP_VIEW_ARMORY) or can(
+                request.user, roles.CAP_PROCESS_ARMORY
+            )
+            if not allowed:
+                raise PermissionDenied("You cannot print this armory card.")
+            if person.unit_id not in services.user_unit_ids(request.user):
+                raise PermissionDenied("That person is outside your armory scope.")
+        if not PersonnelFirearmAssignment.objects.filter(
+            user=person, is_active=True
+        ).exists():
+            raise NotFound("This person has no active firearm designation.")
+        identity = services.ensure_armory_identity(person)
+        try:
+            pdf = id_card.build_armory_card_pdf(person, identity)
+        except ValueError as exc:
+            raise NotFound(str(exc)) from exc
+        response = HttpResponse(pdf, content_type="application/pdf")
+        filename = f"TOWEMS-Armory-Card-{identity.card_number}.pdf"
+        response["Content-Disposition"] = f'inline; filename="{filename}"'
+        response["Cache-Control"] = "private, no-store"
+        return response
+
+
 class ApprovedMissionView(APIView):
     """Approved mission orders the armorer may draw from."""
 
@@ -787,6 +927,15 @@ class ArmorySyncSnapshotView(APIView):
                     "missions": [],
                 }
             )
+        requested_unit = (request.query_params.get("unit") or "").strip()
+        unit_id: int | None = None
+        if requested_unit:
+            if not requested_unit.isdigit():
+                raise ValidationError({"unit": "Choose a valid unit id."})
+            unit_id = int(requested_unit)
+            if unit_id not in ids:
+                raise NotFound("Unit not found in your armory scope.")
+            ids = {unit_id}
         units = list(
             Unit.objects.filter(id__in=ids, is_active=True)
             .order_by("name")
@@ -797,13 +946,20 @@ class ArmorySyncSnapshotView(APIView):
             .filter(unit_id__in=ids, is_active=True)
             .order_by("last_name", "first_name", "id")
         )
-        firearms = services.scoped_firearms(request.user).order_by(
-            "firearm_type", "butt_number", "id"
-        )
-        ammunition = services.scoped_ammunition(request.user).order_by(
-            "caliber", "nomenclature", "lot_number", "id"
-        )
-        assignments = services.scoped_assignments(request.user).order_by(
+        firearms = services.scoped_firearms(request.user)
+        if unit_id is not None:
+            firearms = firearms.filter(assigned_unit_id=unit_id)
+        firearms = firearms.order_by("firearm_type", "butt_number", "id")
+        ammunition = services.scoped_ammunition(request.user)
+        if unit_id is not None:
+            ammunition = ammunition.filter(owning_unit_id=unit_id)
+        ammunition = ammunition.order_by("caliber", "nomenclature", "lot_number", "id")
+        assignments = services.scoped_assignments(request.user)
+        if unit_id is not None:
+            assignments = assignments.filter(
+                firearm__assigned_unit_id=unit_id, user_id__in=ids
+            )
+        assignments = assignments.order_by(
             "-is_active", "user_id", "assignment_type", "-assigned_at"
         )
         missions = list(
@@ -883,7 +1039,7 @@ class MissionEligibilityView(APIView):
 
 
 class IssueView(APIView):
-    permission_classes = [IsAuthenticated, CanProcessArmory]
+    permission_classes = [IsAuthenticated, CanProcessArmory, IsDesktopArmoryClient]
 
     def post(self, request):
         payload = IssueSerializer(data=request.data)
@@ -945,7 +1101,7 @@ class IssueView(APIView):
 
 
 class ReturnView(APIView):
-    permission_classes = [IsAuthenticated, CanProcessArmory]
+    permission_classes = [IsAuthenticated, CanProcessArmory, IsDesktopArmoryClient]
 
     def post(self, request):
         payload = ReturnSerializer(data=request.data)

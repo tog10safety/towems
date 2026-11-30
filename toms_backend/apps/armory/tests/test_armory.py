@@ -9,25 +9,32 @@ from __future__ import annotations
 
 import datetime as dt
 import uuid
+from pathlib import Path
 
 import pytest
+from django.conf import settings
+from PIL import Image, ImageDraw
 from rest_framework.test import APIClient
 
-from apps.accounts.models import User
+from apps.accounts.models import User, UserProfile
 from apps.command.models import UnitAppointment
 from apps.core import timeutils
 from apps.core.factories import make_unit, make_user
-from apps.ops.models import Mission, MissionPersonnel
+from apps.ops.models import Mission, MissionPersonnel, Notification
 
+from apps.armory import id_card
 from apps.armory.models import (
     Ammunition,
     ArmoryTransaction,
     Firearm,
     FirearmInspection,
+    PersonnelArmoryIdentity,
     PersonnelFirearmAssignment,
 )
 
 pytestmark = pytest.mark.django_db
+
+DESKTOP_USER_AGENT = "TOWEMS-Armory-Desktop/1.0.0"
 
 
 @pytest.fixture
@@ -59,6 +66,9 @@ def rifle(db, unit):
         caliber="5.56mm",
         assigned_unit=unit,
         storage_location="Armory A",
+        basic_load_rounds=180,
+        basic_load_magazines=6,
+        basic_load_magazine_label="Long Mag",
     )
 
 
@@ -73,6 +83,9 @@ def pistol(db, unit):
         caliber="9mm",
         assigned_unit=unit,
         storage_location="Armory A",
+        basic_load_rounds=45,
+        basic_load_magazines=3,
+        basic_load_magazine_label="Pistol Mag",
     )
 
 
@@ -118,6 +131,9 @@ def mission(db, unit, commander, soldier):
 
 
 def assign(client, personnel, rifle=None, pistol=None):
+    # The desktop client identifies itself so issuance/return endpoints accept
+    # the request. Web sessions are deliberately refused by those endpoints.
+    client.credentials(HTTP_USER_AGENT=DESKTOP_USER_AGENT)
     return client.post(
         "/api/armory/assignments/assign/",
         {
@@ -409,6 +425,9 @@ def test_reassignment_closes_history_instead_of_deleting_it(
         butt_number="R-003",
         firearm_type=Firearm.TYPE_RIFLE,
         assigned_unit=unit,
+        basic_load_rounds=180,
+        basic_load_magazines=6,
+        basic_load_magazine_label="Long Mag",
     )
     client = as_user(armorer)
     assert assign(client, soldier, rifle=rifle).status_code == 201
@@ -471,6 +490,86 @@ def test_issue_requires_both_firearm_id_and_butt_number(
     assert "does not match" in response.json()["detail"]
     rifle.refresh_from_db()
     assert rifle.custody_status == Firearm.CUSTODY_STORED
+
+
+def test_unavailable_designation_can_use_an_available_replacement(
+    as_user, armorer, soldier, rifle, pistol, unit
+):
+    spare = Firearm.objects.create(
+        serial_number="RIFLE-SPARE-001",
+        butt_number="R-009",
+        firearm_type=Firearm.TYPE_RIFLE,
+        manufacturer="Colt",
+        model="M4A1",
+        caliber="5.56mm",
+        assigned_unit=unit,
+        basic_load_rounds=180,
+        basic_load_magazines=6,
+        basic_load_magazine_label="Long Mag",
+    )
+    client = as_user(armorer)
+    assert assign(client, soldier, rifle=rifle, pistol=pistol).status_code == 201
+    rifle.condition_status = Firearm.CONDITION_UNSERVICEABLE
+    rifle.save(update_fields=["condition_status"])
+
+    issued = client.post(
+        issue_url(),
+        issue_payload(None, soldier, [spare, pistol]),
+        format="json",
+    )
+    assert issued.status_code == 201, issued.content
+    transaction = ArmoryTransaction.objects.get(pk=issued.json()["id"])
+    spare.refresh_from_db()
+    rifle.refresh_from_db()
+    assert spare.custody_status == Firearm.CUSTODY_ISSUED
+    assert rifle.custody_status == Firearm.CUSTODY_STORED
+    replacement_line = transaction.lines.get(firearm=spare)
+    assert "Replacement for designated" in replacement_line.inspection_remarks
+
+    returned = client.post(
+        "/api/armory/returns/",
+        {
+            "issuance": transaction.id,
+            "firearms": [
+                {
+                    "firearm_id": spare.firearm_id,
+                    "butt_number": spare.butt_number,
+                    "condition_status": "serviceable",
+                },
+                {
+                    "firearm_id": pistol.firearm_id,
+                    "butt_number": pistol.butt_number,
+                    "condition_status": "serviceable",
+                },
+            ],
+            "identity_verified": True,
+            "acknowledged": True,
+            "acknowledgement_name": soldier.get_full_name(),
+        },
+        format="json",
+    )
+    assert returned.status_code == 201, returned.content
+    spare.refresh_from_db()
+    assert spare.custody_status == Firearm.CUSTODY_STORED
+
+
+def test_duplicate_firearm_in_issue_is_refused(
+    as_user, armorer, soldier, rifle, pistol
+):
+    client = as_user(armorer)
+    assert assign(client, soldier, rifle=rifle, pistol=pistol).status_code == 201
+
+    duplicate = client.post(
+        issue_url(),
+        issue_payload(None, soldier, [rifle, rifle, pistol]),
+        format="json",
+    )
+    assert duplicate.status_code == 400
+    assert "Only one rifle" in duplicate.json()["detail"]
+    rifle.refresh_from_db()
+    pistol.refresh_from_db()
+    assert rifle.custody_status == Firearm.CUSTODY_STORED
+    assert pistol.custody_status == Firearm.CUSTODY_STORED
 
 
 def test_successful_issue_updates_custody_and_ammunition_stock(
@@ -578,6 +677,32 @@ def test_sync_snapshot_returns_scoped_data(
     assert soldier.id in {row["personnel"] for row in mission_row["personnel"]}
 
 
+def test_sync_snapshot_can_be_limited_to_one_unit(
+    as_user, admin, unit, other_unit
+):
+    outsider = make_user(unit=other_unit)
+    client = as_user(admin)
+    response = client.get(f"/api/armory/sync/snapshot/?unit={unit.id}")
+    assert response.status_code == 200, response.content
+    body = response.json()
+    assert [row["id"] for row in body["units"]] == [unit.id]
+    assert outsider.id not in {row["id"] for row in body["personnel"]}
+
+    forbidden = as_user(admin).get(
+        f"/api/armory/sync/snapshot/?unit=999999"
+    )
+    assert forbidden.status_code == 404
+
+
+def test_desktop_snapshot_refuses_another_unit(
+    as_user, armorer, other_unit
+):
+    response = as_user(armorer).get(
+        f"/api/armory/sync/snapshot/?unit={other_unit.id}"
+    )
+    assert response.status_code == 404
+
+
 def test_standalone_issue_without_mission_order(
     as_user, armorer, soldier, rifle, pistol
 ):
@@ -670,7 +795,9 @@ def test_standalone_issue_refuses_personnel_outside_scope(
     PersonnelFirearmAssignment.objects.create(
         user=outsider, firearm=pistol, assignment_type=Firearm.TYPE_PISTOL
     )
-    response = as_user(armorer).post(
+    client = as_user(armorer)
+    client.credentials(HTTP_USER_AGENT=DESKTOP_USER_AGENT)
+    response = client.post(
         issue_url(),
         issue_payload(None, outsider, [rifle, pistol]),
         format="json",
@@ -808,6 +935,49 @@ def test_safety_officer_cannot_issue_or_return(
     ).status_code == 403
 
 
+def test_issue_and_return_endpoints_are_desktop_only(
+    as_user, armorer, soldier, rifle, pistol
+):
+    desktop = as_user(armorer)
+    assert assign(desktop, soldier, rifle=rifle, pistol=pistol).status_code == 201
+    issued = desktop.post(
+        issue_url(),
+        issue_payload(None, soldier, [rifle, pistol]),
+        format="json",
+    )
+    assert issued.status_code == 201, issued.content
+
+    web = as_user(armorer)
+    refused_issue = web.post(
+        issue_url(),
+        issue_payload(None, soldier, [rifle, pistol]),
+        format="json",
+    )
+    assert refused_issue.status_code == 403
+    assert "Armory Desktop" in refused_issue.json()["detail"]
+
+    refused_return = web.post(
+        "/api/armory/returns/",
+        {
+            "issuance": issued.json()["id"],
+            "firearms": [
+                {
+                    "firearm_id": row.firearm_id,
+                    "butt_number": row.butt_number,
+                    "condition_status": "serviceable",
+                }
+                for row in (rifle, pistol)
+            ],
+            "identity_verified": True,
+            "acknowledged": True,
+            "acknowledgement_name": soldier.get_full_name(),
+        },
+        format="json",
+    )
+    assert refused_return.status_code == 403
+    assert "Armory Desktop" in refused_return.json()["detail"]
+
+
 # ---------------------------------------------------------------------------
 # Dashboard, receipts and reports
 # ---------------------------------------------------------------------------
@@ -877,6 +1047,281 @@ def test_pdf_and_excel_reports_have_firearm_identity(
 
 def test_creator_cannot_download_register_reports(as_user, creator):
     assert as_user(creator).get("/api/armory/reports/firearms/").status_code == 403
+
+
+def test_basic_load_flows_into_designation_and_armory_card(
+    as_user, armorer, soldier, rifle, pistol, ammo
+):
+    client = as_user(armorer)
+    configured = client.patch(
+        f"/api/armory/firearms/{rifle.id}/",
+        {
+            "basic_load_rounds": 180,
+            "basic_load_magazines": 6,
+            "basic_load_magazine_label": "Long Mag",
+        },
+        format="json",
+    )
+    assert configured.status_code == 200, configured.content
+    rifle.refresh_from_db()
+    assert rifle.basic_load_rounds == 180
+    assert rifle.basic_load_magazines == 6
+    assert rifle.basic_load_magazine_label == "Long Mag"
+
+    assert assign(client, soldier, rifle=rifle, pistol=pistol).status_code == 201
+    identity = PersonnelArmoryIdentity.objects.get(user=soldier)
+    assert identity.card_number.startswith("ARM-")
+
+    assignments_payload = client.get("/api/armory/assignments/").json()
+    assignment_row = next(
+        row
+        for row in assignments_payload["results"]
+        if row["user"] == soldier.id and row["is_active"]
+    )
+    assert assignment_row["armory_id_number"] == identity.card_number
+
+    snapshot = client.get("/api/armory/sync/snapshot/").json()
+    firearm_row = next(row for row in snapshot["firearms"] if row["id"] == rifle.id)
+    person_row = next(row for row in snapshot["personnel"] if row["id"] == soldier.id)
+    assert firearm_row["basic_load_rounds"] == 180
+    assert firearm_row["basic_load_magazines"] == 6
+    assert firearm_row["basic_load_magazine_label"] == "Long Mag"
+    assert person_row["armory_id_number"] == identity.card_number
+
+    card = client.get(f"/api/armory/personnel/{soldier.id}/armory-card/")
+    assert card.status_code == 200, card.content
+    assert card["Content-Type"] == "application/pdf"
+    assert card.content.startswith(b"%PDF")
+    assert "inline" in card["Content-Disposition"]
+    assert id_card.qr_payload(identity) == f"TOWEMS-ARMORY:{identity.card_number}"
+
+    fitz = pytest.importorskip("fitz")
+    document = fitz.open(stream=card.content, filetype="pdf")
+    assert document.page_count == 2
+    front, back = document[0], document[1]
+    for page in (front, back):
+        assert round(page.rect.width / 72 * 25.4, 2) == 85.60
+        assert round(page.rect.height / 72 * 25.4, 2) == 53.98
+
+    # The front must keep the QR and both butt numbers large and legible.
+    front_text = front.get_text()
+    assert identity.card_number in front_text
+    assert "BUTT NR" in front_text
+    assert rifle.butt_number in front_text
+    assert pistol.butt_number in front_text
+    assert "ARMORY CARD" in front_text
+    assert "SCAN AT ARMORY" in front_text
+    qr_boxes = [image["bbox"] for image in front.get_image_info()]
+    assert any(box[2] - box[0] >= 55 for box in qr_boxes)  # 20.7 mm at 72 dpi
+
+    # The back carries the firearm particulars, the PAF barcode block and the
+    # signature line. The holder has not acknowledged yet, so the signature
+    # area is explicitly pending.
+    back_text = back.get_text()
+    assert rifle.serial_number in back_text
+    assert pistol.serial_number in back_text
+    assert "BASIC LOAD" in back_text
+    assert "PHILIPPINE" in back_text
+    assert "AIR FORCE" in back_text
+    assert "PENDING ACKNOWLEDGEMENT" in back_text
+    assert "Signature of Borrower" in back_text
+    # The PAF barcode block is to the left of the borrower signature line.
+    barcode_brand = back.search_for("PHILIPPINE")[0]
+    signature_label = back.search_for("Signature of Borrower")[0]
+    assert barcode_brand.x0 < signature_label.x0
+
+    # The person can print their own card, but an unrelated account cannot.
+    assert as_user(soldier).get(
+        f"/api/armory/personnel/{soldier.id}/armory-card/"
+    ).status_code == 200
+    assert client.get(
+        f"/api/armory/personnel/{soldier.id + 1}/armory-card/"
+    ).status_code in {403, 404}
+
+
+def test_designation_acknowledgement_notifies_holder_and_signs_card(
+    as_user, armorer, soldier, rifle, pistol, settings, tmp_path
+):
+    signature_dir = tmp_path / "signatures"
+    upload_dir = tmp_path / "uploads"
+    avatar_dir = upload_dir / "avatars"
+    signature_dir.mkdir(parents=True)
+    avatar_dir.mkdir(parents=True)
+    settings.LEGACY_SIGNATURE_DIR = signature_dir
+    settings.LEGACY_UPLOAD_DIR = upload_dir
+
+    signature_path = signature_dir / "profile-signature.png"
+    signature_image = Image.new("RGB", (300, 100), "white")
+    draw = ImageDraw.Draw(signature_image)
+    draw.line((20, 70, 280, 30), fill="black", width=4)
+    signature_image.save(signature_path)
+    soldier.signature_filename = signature_path.name
+    soldier.save(update_fields=["signature_filename"])
+
+    avatar_path = avatar_dir / "profile-avatar.png"
+    Image.new("RGB", (120, 90), "#23508f").save(avatar_path)
+    UserProfile.objects.create(user=soldier, avatar_filename=avatar_path.name)
+
+    client = as_user(armorer)
+    response = assign(client, soldier, rifle=rifle, pistol=pistol)
+    assert response.status_code == 201, response.content
+
+    notification = Notification.objects.get(
+        recipient=soldier, related_type="armory_designation"
+    )
+    assert notification.requires_action is True
+    assert notification.action_status == Notification.ACTION_OPEN
+    assert notification.action_url == "/armory?tab=my"
+    assert rifle.firearm_id in notification.message
+    assert pistol.firearm_id in notification.message
+
+    my_armory = as_user(soldier).get("/api/armory/my/")
+    assert my_armory.status_code == 200
+    payload = my_armory.json()
+    assert payload["has_signature"] is True
+    assert payload["signature_url"] == "/api/auth/profile/signature/"
+    assert payload["pending_acknowledgement"] is True
+    assert all(row["acknowledged_at"] is None for row in payload["assignments"])
+
+    acknowledged = as_user(soldier).post(
+        "/api/armory/assignments/acknowledge/",
+        {"acknowledged": True},
+        format="json",
+    )
+    assert acknowledged.status_code == 200, acknowledged.content
+    assert acknowledged.json()["acknowledged"] == 2
+
+    for row in PersonnelFirearmAssignment.objects.filter(user=soldier):
+        assert row.acknowledged_at is not None
+        assert row.acknowledged_by_id == soldier.id
+        assert row.acknowledgement_name == soldier.get_full_name()
+        snapshot = (
+            Path(settings.LEGACY_SIGNATURE_DIR)
+            / "armory"
+            / row.acknowledgement_signature
+        )
+        assert snapshot.is_file()
+
+    notification.refresh_from_db()
+    assert notification.action_status == Notification.ACTION_COMPLETED
+    assert notification.completed_by_id == soldier.id
+
+    card = client.get(f"/api/armory/personnel/{soldier.id}/armory-card/")
+    assert card.status_code == 200, card.content
+    fitz = pytest.importorskip("fitz")
+    document = fitz.open(stream=card.content, filetype="pdf")
+    front, back = document[0], document[1]
+    assert soldier.get_full_name() in front.get_text()
+    assert "ARMORY CARD" in front.get_text()
+
+    front_images = front.get_image_info()
+    assert len(front_images) >= 3  # header seal, QR and profile picture
+    assert any(
+        24 <= image["bbox"][2] - image["bbox"][0] <= 27
+        for image in front_images
+    )
+    back_text = back.get_text()
+    assert "PHILIPPINE" in back_text
+    assert "AIR FORCE" in back_text
+    assert "PENDING ACKNOWLEDGEMENT" not in back_text
+    assert "Signature of Borrower" in back_text
+    assert len(back.get_image_info()) >= 2  # barcode seal and the signature
+
+
+def test_designation_acknowledgement_requires_a_profile_signature(
+    as_user, armorer, soldier, rifle, pistol, settings, tmp_path
+):
+    settings.LEGACY_SIGNATURE_DIR = tmp_path / "signatures"
+    client = as_user(armorer)
+    assert assign(client, soldier, rifle=rifle, pistol=pistol).status_code == 201
+
+    my_armory = as_user(soldier).get("/api/armory/my/").json()
+    assert my_armory["has_signature"] is False
+    assert my_armory["signature_url"] == ""
+
+    response = as_user(soldier).post(
+        "/api/armory/assignments/acknowledge/",
+        {"acknowledged": True},
+        format="json",
+    )
+    assert response.status_code == 400, response.content
+    assert "signature" in str(response.json()).lower()
+    assert not PersonnelFirearmAssignment.objects.filter(
+        user=soldier, acknowledged_at__isnull=False
+    ).exists()
+    assert Notification.objects.get(
+        recipient=soldier, related_type="armory_designation"
+    ).action_status == Notification.ACTION_OPEN
+
+
+def test_zero_basic_load_blocks_designation_and_issue(
+    as_user, armorer, soldier, rifle, pistol, ammo
+):
+    client = as_user(armorer)
+    rifle.basic_load_rounds = 0
+    rifle.save(update_fields=["basic_load_rounds"])
+
+    detail = client.get(f"/api/armory/firearms/{rifle.id}/").json()
+    assert detail["basic_load_configured"] is False
+
+    blocked = assign(client, soldier, rifle=rifle, pistol=pistol)
+    assert blocked.status_code == 400, blocked.content
+    assert "basic ammunition load" in str(blocked.json()).lower()
+    assert not PersonnelFirearmAssignment.objects.filter(user=soldier).exists()
+
+    rifle.basic_load_rounds = 180
+    rifle.basic_load_magazines = 6
+    rifle.save(update_fields=["basic_load_rounds", "basic_load_magazines"])
+    assert assign(client, soldier, rifle=rifle, pistol=pistol).status_code == 201
+
+    # Clear the rounds through the same web endpoint the register uses. The
+    # optional magazine fields deliberately remain to prove the blocked state
+    # is driven by rounds, not stale magazine metadata.
+    cleared = client.patch(
+        f"/api/armory/firearms/{rifle.id}/",
+        {"basic_load_rounds": 0},
+        format="json",
+    )
+    assert cleared.status_code == 200, cleared.content
+    rifle.refresh_from_db()
+    assert rifle.basic_load_rounds == 0
+    assert rifle.basic_load_magazines == 6
+    cleared_detail = client.get(f"/api/armory/firearms/{rifle.id}/").json()
+    assert cleared_detail["basic_load_configured"] is False
+    register = client.get("/api/armory/assignments/").json()["results"]
+    assert any(
+        row["firearm"]["id"] == rifle.id
+        and row["user"] == soldier.id
+        and row["is_active"]
+        for row in register
+    )
+
+    eligibility = client.get("/api/armory/mission-eligibility/").json()
+    row = next(
+        item for item in eligibility["personnel"] if item["personnel"] == soldier.id
+    )
+    assert row["ready"] is False
+    assert any("basic ammunition load" in blocker.lower() for blocker in row["blockers"])
+
+    blocked_issue = client.post(
+        issue_url(),
+        issue_payload(
+            None,
+            soldier,
+            [rifle, pistol],
+            ammo=[{"ammunition": ammo.id, "quantity": 10}],
+        ),
+        format="json",
+    )
+    assert blocked_issue.status_code == 400, blocked_issue.content
+    assert "basic ammunition load" in str(blocked_issue.json()).lower()
+
+
+def test_armory_card_requires_an_active_designation(as_user, armorer, soldier):
+    response = as_user(armorer).get(
+        f"/api/armory/personnel/{soldier.id}/armory-card/"
+    )
+    assert response.status_code == 404
 
 
 @pytest.mark.parametrize(

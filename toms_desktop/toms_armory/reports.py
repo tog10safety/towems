@@ -189,7 +189,13 @@ def _data_table(
     widths: Sequence[float] | None = None,
     font_size: float = 7.1,
 ) -> Table:
-    body = [[Paragraph(f"<b>{header}</b>", styles["cell"]) for header in headers]]
+    header_style = ParagraphStyle(
+        "HeaderCell",
+        parent=styles["cell"],
+        textColor=colors.white,
+        fontName="Helvetica-Bold",
+    )
+    body = [[Paragraph(f"<b>{header}</b>", header_style) for header in headers]]
     for row in rows:
         body.append([Paragraph(str(value or ""), styles["cell"]) for value in row])
     if len(body) == 1:
@@ -210,16 +216,6 @@ def _data_table(
             ]
         )
     )
-    # The header is white text on dark fill; Paragraph style above is ink, so
-    # use a white-headed copy.
-    for cell in table._cellvalues[0]:
-        if isinstance(cell, Paragraph):
-            cell.style = ParagraphStyle(
-                "HeaderCell",
-                parent=styles["cell"],
-                textColor=colors.white,
-                fontName="Helvetica-Bold",
-            )
     return table
 
 
@@ -286,6 +282,15 @@ def write_receipt(transaction: Transaction, path: Path | str | None = None) -> P
         + (f"  ·  TOWEMS {transaction.remote_reference}" if transaction.remote_reference else ""),
     )
     mission = transaction.mission_order_reference or "Standalone / No Mission Order"
+    armorer_record = (
+        f"{transaction.releasing_armorer}  ·  "
+        f"{transaction.transaction_at:%Y-%m-%d %H:%M}"
+    )
+    signature_armorer = (
+        "Issued By (Armorer on Duty)"
+        if transaction.transaction_type == "issuance"
+        else "Armorer on Duty (Received By)"
+    )
     info = [
         ("Transaction date", transaction.transaction_at.strftime("%Y-%m-%d %H:%M")),
         ("Status", transaction.status.upper()),
@@ -294,7 +299,7 @@ def write_receipt(transaction: Transaction, path: Path | str | None = None) -> P
         ("Unit", transaction.unit_name),
         ("Mission Order", mission),
         ("Purpose / reason", transaction.purpose or "Mission-based issue"),
-        ("Releasing armorer", transaction.releasing_armorer),
+        (transaction.armorer_label, armorer_record),
         ("Receiving person", transaction.receiving_personnel),
         ("Acknowledged by", transaction.acknowledgement_name),
         (
@@ -340,7 +345,7 @@ def write_receipt(transaction: Transaction, path: Path | str | None = None) -> P
     signatures = Table(
         [
             [
-                Paragraph("Releasing armorer", styles["small"]),
+                Paragraph(signature_armorer, styles["small"]),
                 Paragraph("Receiving person", styles["small"]),
                 Paragraph("Authorised witness / commander", styles["small"]),
             ],
@@ -627,7 +632,7 @@ TRANSACTION_REPORT_HEADERS = [
     "Rank",
     "Mission Order",
     "Purpose",
-    "Releasing armorer",
+                    "Issued By / Armorer on Duty",
     "Acknowledged by",
     "Firearms",
     "Ammunition",

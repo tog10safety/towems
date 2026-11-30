@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from toms_armory import db, services
 from toms_armory.api_client import ApiError
 from toms_armory.models import (
@@ -7,27 +9,145 @@ from toms_armory.models import (
     Assignment,
     Firearm,
     LocalUser,
+    Personnel,
     SyncQueue,
     Transaction,
 )
 from toms_armory.sync import SyncService
 
 
+UNIT = {"id": 10, "name": "Test Wing", "acronym": "TW", "parent_id": None}
+PERSON = {
+    "id": 20,
+    "username": "soldier1",
+    "full_name": "SSg Test Soldier",
+    "last_name": "Soldier",
+    "rank": "SSg",
+    "serial_number": "900001",
+    "branch_of_service": "PAF",
+    "unit": 10,
+    "contact_number": "",
+    "is_active": True,
+}
+FIREARMS = [
+    {
+        "id": 40,
+        "firearm_id": "PAF-RIFLE-001",
+        "serial_number": "RIFLE-001",
+        "butt_number": "R-1",
+        "firearm_type": "rifle",
+        "manufacturer": "Colt",
+        "model": "M4",
+        "caliber": "5.56",
+        "assigned_unit": 10,
+        "assigned_personnel": 20,
+        "custody_status": "stored",
+        "condition_status": "serviceable",
+        "storage_location": "Armory",
+        "basic_load_rounds": 180,
+        "basic_load_magazines": 6,
+        "basic_load_magazine_label": "Long Mag",
+    },
+    {
+        "id": 41,
+        "firearm_id": "PAF-PISTOL-001",
+        "serial_number": "PISTOL-001",
+        "butt_number": "P-1",
+        "firearm_type": "pistol",
+        "manufacturer": "Glock",
+        "model": "17",
+        "caliber": "9mm",
+        "assigned_unit": 10,
+        "assigned_personnel": 20,
+        "custody_status": "stored",
+        "condition_status": "serviceable",
+        "storage_location": "Armory",
+        "basic_load_rounds": 45,
+        "basic_load_magazines": 3,
+        "basic_load_magazine_label": "Pistol Mag",
+    },
+]
+AMMUNITION = [
+    {
+        "id": 50,
+        "ammunition_id": "AMM-0000000050",
+        "nomenclature": "5.56 mm Ball",
+        "caliber": "5.56",
+        "ammunition_type": "Ball",
+        "lot_number": "LOT-1",
+        "unit_of_measure": "rounds",
+        "quantity_received": 100,
+        "quantity_issued": 0,
+        "stock_balance": 100,
+        "serviceability": "serviceable",
+        "storage_location": "Armory",
+        "owning_unit": 10,
+        "responsible_custodian": None,
+    }
+]
+MISSIONS = [
+    {
+        "id": 30,
+        "mission_number": "MO-1",
+        "title": "Range",
+        "unit": 10,
+        "order_ready": True,
+        "personnel": [{"personnel": 20, "role": "Rifleman", "custom_role": ""}],
+        "start_at": None,
+        "end_at": None,
+        "status": "approved",
+        "approval_status": "approved",
+        "mission_order_status": "signed",
+    }
+]
+
+
 class FakeClient:
+    """A central API double whose reference data is owned by TOWEMS."""
+
     def __init__(self, base_url: str):
         self.base_url = base_url
         self.username = ""
-        self.next_firearm = 200
-        self.next_ammo = 300
-        self.next_assignment = 400
         self.next_transaction = 500
         self.next_line = 700
-        self.firearms: dict[int, dict] = {}
-        self.ammunition: dict[int, dict] = {}
-        self.assignments_store: list[dict] = []
+        self.firearms = {row["id"]: dict(row) for row in FIREARMS}
+        self.ammunition = {row["id"]: dict(row) for row in AMMUNITION}
+        self.assignments_store = [
+            {
+                "id": 60,
+                "user": 20,
+                "assignment_type": "rifle",
+                "is_active": True,
+                "assigned_at": "2026-11-28T12:00:00Z",
+                "assigned_by_name": "Central",
+                "notes": "",
+                "firearm": {
+                    "id": 40,
+                    "firearm_id": "PAF-RIFLE-001",
+                    "butt_number": "R-1",
+                    "serial_number": "RIFLE-001",
+                },
+            },
+            {
+                "id": 61,
+                "user": 20,
+                "assignment_type": "pistol",
+                "is_active": True,
+                "assigned_at": "2026-11-28T12:00:00Z",
+                "assigned_by_name": "Central",
+                "notes": "",
+                "firearm": {
+                    "id": 41,
+                    "firearm_id": "PAF-PISTOL-001",
+                    "butt_number": "P-1",
+                    "serial_number": "PISTOL-001",
+                },
+            },
+        ]
         self.transactions: dict[int, dict] = {}
         self.ammunition_lines: dict[int, int] = {}
-        self.fail_create = False
+        self.fail_issue = False
+        self.snapshot_unit_ids: list[int | None] = []
 
     def login(self, username: str, password: str):
         self.username = username
@@ -36,159 +156,21 @@ class FakeClient:
         self.username = username
         return True
 
-    def snapshot(self) -> dict:
+    def snapshot(self, unit_id: int | None = None) -> dict:
+        self.snapshot_unit_ids.append(unit_id)
         return {
             "schema": 1,
-            "units": [
-                {"id": 10, "name": "Test Wing", "acronym": "TW", "parent_id": None}
-            ],
-            "personnel": [
-                {
-                    "id": 20,
-                    "username": "soldier1",
-                    "full_name": "SSg Test Soldier",
-                    "last_name": "Soldier",
-                    "rank": "SSg",
-                    "serial_number": "900001",
-                    "branch_of_service": "PAF",
-                    "unit_id": 10,
-                    "contact_number": "",
-                    "is_active": True,
-                }
-            ],
+            "units": [UNIT],
+            "personnel": [PERSON],
             "firearms": list(self.firearms.values()),
             "ammunition": list(self.ammunition.values()),
             "assignments": list(self.assignments_store),
-            "missions": [
-                {
-                    "id": 30,
-                    "mission_number": "MO-1",
-                    "title": "Range",
-                    "unit": 10,
-                    "order_ready": True,
-                    "personnel": [
-                        {"personnel": 20, "role": "Rifleman", "custom_role": ""}
-                    ],
-                    "start_at": None,
-                    "end_at": None,
-                    "status": "approved",
-                    "approval_status": "approved",
-                    "mission_order_status": "signed",
-                }
-            ],
+            "missions": MISSIONS,
         }
 
-    def create_firearm(self, payload: dict) -> dict:
-        if self.fail_create:
-            raise ApiError("Duplicate serial in central register.", status=400)
-        remote_id = self.next_firearm
-        self.next_firearm += 1
-        data = dict(payload)
-        data.update(
-            {
-                "id": remote_id,
-                "firearm_id": f"PAF-{payload['serial_number']}",
-                "assigned_personnel": None,
-                "custody_status": "stored",
-                "condition_status": payload.get("condition_status", "serviceable"),
-            }
-        )
-        self.firearms[remote_id] = data
-        return data
-
-    def create_ammunition(self, payload: dict) -> dict:
-        remote_id = self.next_ammo
-        self.next_ammo += 1
-        data = dict(payload)
-        data.update(
-            {
-                "id": remote_id,
-                "ammunition_id": f"AMM-{remote_id}",
-                "quantity_issued": 0,
-                "stock_balance": payload["quantity_received"],
-            }
-        )
-        self.ammunition[remote_id] = data
-        return data
-
-    def assignments(self, personnel_remote_id: int, active: str = "all") -> list[dict]:
-        output = [
-            row
-            for row in self.assignments_store
-            if row["user"] == personnel_remote_id
-            and (active not in {"1"} or row["is_active"])
-        ]
-        return output
-
-    def assign(
-        self,
-        *,
-        personnel: int,
-        client_uuid: str,
-        rifle_firearm_id: str = "",
-        pistol_firearm_id: str = "",
-        notes: str = "",
-    ) -> list[dict]:
-        output = []
-        for kind, identifier in (
-            ("rifle", rifle_firearm_id),
-            ("pistol", pistol_firearm_id),
-        ):
-            if not identifier:
-                continue
-            weapon = next(
-                (
-                    item
-                    for item in self.firearms.values()
-                    if item["firearm_id"] == identifier
-                ),
-                None,
-            )
-            if weapon is None:
-                raise ApiError(f"No firearm is registered as {identifier}.", status=400)
-            current = next(
-                (
-                    item
-                    for item in self.assignments_store
-                    if item["user"] == personnel
-                    and item["assignment_type"] == kind
-                    and item["is_active"]
-                ),
-                None,
-            )
-            if current is not None and current["firearm"]["firearm_id"] == identifier:
-                output.append(current)
-                continue
-            if current is not None:
-                current["is_active"] = False
-            remote_id = self.next_assignment
-            self.next_assignment += 1
-            row = {
-                "id": remote_id,
-                "user": personnel,
-                "assignment_type": kind,
-                "is_active": True,
-                "assigned_at": "2026-11-28T12:00:00Z",
-                "notes": notes,
-                "firearm": {
-                    "id": weapon["id"],
-                    "firearm_id": weapon["firearm_id"],
-                    "butt_number": weapon["butt_number"],
-                    "serial_number": weapon["serial_number"],
-                },
-            }
-            self.assignments_store.append(row)
-            weapon["assigned_personnel"] = personnel
-            output.append(row)
-        return output
-
-    def release_assignment(self, remote_id: int, reason: str = "") -> dict:
-        for row in self.assignments_store:
-            if row["id"] == remote_id:
-                row["is_active"] = False
-        return {}
-
     def issue(self, payload: dict) -> dict:
+        if self.fail_issue:
+            raise ApiError("Central issuance was rejected.", status=400)
         for line in payload["firearms"]:
             if not any(
                 row["user"] == payload["personnel"]
@@ -212,6 +194,9 @@ class FakeClient:
                 }
             )
             self.next_line += 1
+            for weapon in self.firearms.values():
+                if weapon["firearm_id"] == line["firearm_id"]:
+                    weapon["custody_status"] = "issued"
         for line in payload.get("ammunition", []):
             lot = self.ammunition[line["ammunition"]]
             lot["quantity_issued"] += line["quantity"]
@@ -227,10 +212,6 @@ class FakeClient:
                     "quantity": line["quantity"],
                 }
             )
-        for line in payload["firearms"]:
-            for weapon in self.firearms.values():
-                if weapon["firearm_id"] == line["firearm_id"]:
-                    weapon["custody_status"] = "issued"
         data = {
             "id": remote_id,
             "reference_number": f"REMOTE-ISS-{remote_id}",
@@ -265,16 +246,13 @@ class FakeClient:
                 raise ApiError("Original ammunition line not found.", status=400)
             lot = self.ammunition[ammunition_id]
             lot["stock_balance"] += line["quantity"]
-            lot["quantity_issued"] -= (
-                original
-                and next(
-                    (
-                        item["quantity"]
-                        for item in original["lines"]
-                        if item.get("id") == line["line"]
-                    ),
-                    0,
-                )
+            lot["quantity_issued"] -= next(
+                (
+                    item["quantity"]
+                    for item in original["lines"]
+                    if item.get("id") == line["line"]
+                ),
+                0,
             )
             remote_line_id = self.next_line
             self.next_line += 1
@@ -294,112 +272,180 @@ class FakeClient:
         self.transactions[remote_id] = data
         return data
 
-    def inspect_firearm(self, remote_id: int, payload: dict) -> dict:
-        return {
-            "firearm": {"id": remote_id},
-            "inspection": {"id": self.next_line},
-        }
 
-    def adjust_ammunition(self, remote_id: int, payload: dict) -> dict:
-        lot = self.ammunition.get(remote_id)
-        if lot is None:
-            raise ApiError("Ammunition lot not found.", status=404)
-        lot["stock_balance"] = payload["stock_balance"]
-        remote_id_txn = self.next_transaction
-        self.next_transaction += 1
-        return {
-            "ammunition": {"id": remote_id},
-            "transaction": {
-                "id": remote_id_txn,
-                "reference_number": f"REMOTE-ADJ-{remote_id_txn}",
-            },
-        }
-
-
-def _prepare_running_data(base_data):
+@pytest.fixture()
+def sync_data(database):
     with db.session_scope() as session:
-        actor = session.get(LocalUser, base_data["admin_id"])
-        services.assign_designated_firearms(
+        admin = services.create_initial_admin(
             session,
-            actor=actor,
-            personnel_id=base_data["person_id"],
-            rifle_firearm_id=base_data["rifle_id"],
-            pistol_firearm_id=base_data["pistol_id"],
+            username="admin",
+            display_name="Test Administrator",
+            password="StrongPass123",
+            unit_name="Test Wing",
+            unit_acronym="TW",
         )
+        return {"admin_id": admin.id}
+
+
+def _run(fake: FakeClient):
+    return SyncService(lambda _base: fake).run(
+        username="admin",
+        password="test",
+        base_url="http://127.0.0.1:8000/api",
+    )
+
+
+def _import_reference(fake: FakeClient | None = None) -> FakeClient:
+    fake = fake or FakeClient("http://127.0.0.1:8000/api")
+    result = _run(fake)
+    assert result.status == "success", result.errors
+    assert result.uploaded == 0
+    with db.session_scope() as session:
+        assert session.query(Firearm).filter(Firearm.remote_id.is_not(None)).count() == 2
+        assert session.query(Ammunition).filter(Ammunition.remote_id.is_not(None)).count() == 1
+        assert session.query(Personnel).filter(Personnel.remote_id == 20).count() == 1
+        assert session.query(Assignment).filter(Assignment.remote_id.is_not(None)).count() == 2
+    return fake
+
+
+def _issue_and_return(sync_data):
+    with db.session_scope() as session:
+        admin = session.get(LocalUser, sync_data["admin_id"])
+        person = session.query(Personnel).filter_by(remote_id=20).one()
+        rifle = session.query(Firearm).filter_by(remote_id=40).one()
+        pistol = session.query(Firearm).filter_by(remote_id=41).one()
+        lot = session.query(Ammunition).filter_by(remote_id=50).one()
         issue = services.issue_firearms(
             session,
-            actor=actor,
-            personnel_id=base_data["person_id"],
+            actor=admin,
+            personnel_id=person.id,
             mission_id=None,
             purpose="Range qualification",
             firearm_lines=[
                 {
-                    "firearm_id": base_data["rifle_firearm_id"],
-                    "butt_number": base_data["rifle_butt"],
+                    "firearm_id": rifle.firearm_id,
+                    "butt_number": rifle.butt_number,
                 },
                 {
-                    "firearm_id": base_data["pistol_firearm_id"],
-                    "butt_number": base_data["pistol_butt"],
+                    "firearm_id": pistol.firearm_id,
+                    "butt_number": pistol.butt_number,
                 },
             ],
-            ammunition_lines=[
-                {"ammunition_id": base_data["ammo_id"], "quantity": 10}
-            ],
+            ammunition_lines=[{"ammunition_id": lot.id, "quantity": 10}],
             identity_verified=True,
             acknowledged=True,
-            acknowledgement_name=base_data["person_name"],
+            acknowledgement_name=person.full_name,
         )
-        ammo_line = next(line for line in issue.lines if line.ammunition_id)
+        ammunition_line = next(line for line in issue.lines if line.ammunition_id)
         returned = services.return_firearms(
             session,
-            actor=actor,
+            actor=admin,
             issuance_id=issue.id,
             firearm_lines=[
                 {
-                    "firearm_id": base_data["rifle_firearm_id"],
-                    "butt_number": base_data["rifle_butt"],
+                    "firearm_id": rifle.firearm_id,
+                    "butt_number": rifle.butt_number,
                     "condition_status": "serviceable",
                 },
                 {
-                    "firearm_id": base_data["pistol_firearm_id"],
-                    "butt_number": base_data["pistol_butt"],
+                    "firearm_id": pistol.firearm_id,
+                    "butt_number": pistol.butt_number,
                     "condition_status": "serviceable",
                 },
             ],
             ammunition_lines=[
                 {
-                    "line_id": ammo_line.id,
-                    "quantity": 9,
+                    "line_id": ammunition_line.id,
+                    "quantity": 8,
                     "serviceability": "serviceable",
                 }
             ],
             identity_verified=True,
             acknowledged=True,
-            acknowledgement_name=base_data["person_name"],
-        )
-        services.adjust_ammunition(
-            session,
-            actor=actor,
-            ammunition_id=base_data["ammo_id"],
-            new_balance=120,
-            reason="Count correction",
+            acknowledgement_name=person.full_name,
         )
         return issue.id, returned.id
 
 
-def test_offline_queue_uploads_and_maps_remote_ids(base_data):
-    issue_id, return_id = _prepare_running_data(base_data)
+def test_snapshot_scope_discards_other_units():
     fake = FakeClient("http://127.0.0.1:8000/api")
-    result = SyncService(lambda _base: fake).run(
-        username="admin",
-        password="test",
-        base_url="http://127.0.0.1:8000/api",
+    other_unit = {"id": 11, "name": "Other Wing", "acronym": "OW", "parent_id": None}
+    other_person = {**PERSON, "id": 21, "username": "outsider", "unit_id": 11}
+    other_firearm = {
+        **FIREARMS[0],
+        "id": 42,
+        "firearm_id": "PAF-OTHER-001",
+        "serial_number": "OTHER-001",
+        "assigned_unit": 11,
+        "assigned_personnel": None,
+    }
+    other_ammo = {**AMMUNITION[0], "id": 51, "ammunition_id": "AMM-OTHER", "owning_unit": 11}
+    other_assignment = {
+        "id": 62,
+        "user": 21,
+        "assignment_type": "rifle",
+        "is_active": True,
+        "firearm": {"id": 42},
+    }
+    other_mission = {**MISSIONS[0], "id": 31, "mission_number": "MO-OTHER", "unit": 11}
+    scoped = SyncService._scope_snapshot(
+        {
+            "units": [UNIT, other_unit],
+            "personnel": [PERSON, other_person],
+            "firearms": [*FIREARMS, other_firearm],
+            "ammunition": [*AMMUNITION, other_ammo],
+            "assignments": [*fake.assignments_store, other_assignment],
+            "missions": [*MISSIONS, other_mission],
+        },
+        10,
     )
-    assert result.status == "success", result.errors
-    assert result.uploaded >= 7
+    assert [row["id"] for row in scoped["units"]] == [10]
+    assert [row["id"] for row in scoped["personnel"]] == [20]
+    assert {row["id"] for row in scoped["firearms"]} == {40, 41}
+    assert [row["id"] for row in scoped["ammunition"]] == [50]
+    assert all(row["firearm"]["id"] in {40, 41} for row in scoped["assignments"])
+    assert [row["id"] for row in scoped["missions"]] == [30]
+
+
+def test_sync_is_scoped_to_the_local_armory_unit(sync_data):
+    fake = _import_reference()
+    assert fake.snapshot_unit_ids[:2] == [None, 10]
+    assert fake.snapshot_unit_ids[-1] == 10
     with db.session_scope() as session:
-        queue = list(session.query(SyncQueue))
-        assert queue
+        unit = services.local_armory_unit(session)
+        assert unit is not None
+        assert unit.remote_id == 10
+        assert session.query(Personnel).count() == 1
+        assert session.query(Firearm).count() == 2
+
+
+def test_central_reference_is_downloaded_without_uploading_it(sync_data):
+    fake = _import_reference()
+    with db.session_scope() as session:
+        assert session.query(SyncQueue).count() == 0
+        assert session.query(Firearm).filter_by(remote_id=40).one().firearm_id == (
+            "PAF-RIFLE-001"
+        )
+        assert session.query(Ammunition).filter_by(remote_id=50).one().stock_balance == 100
+        assert {
+            row.assignment_type
+            for row in session.query(Assignment).filter_by(is_active=True).all()
+        } == {"pistol", "rifle"}
+    assert fake.firearms[40]["custody_status"] == "stored"
+
+
+def test_issue_and_return_upload_with_remote_mapping(sync_data):
+    fake = _import_reference()
+    issue_id, return_id = _issue_and_return(sync_data)
+    result = _run(fake)
+    assert result.status == "success", result.errors
+    assert result.uploaded == 2
+    with db.session_scope() as session:
+        queue = list(session.query(SyncQueue).order_by(SyncQueue.id))
+        assert {row.action for row in queue} == {
+            "transaction.issue",
+            "transaction.return",
+        }
         assert all(row.state == "synced" for row in queue), [
             (row.action, row.state, row.last_error) for row in queue
         ]
@@ -408,32 +454,15 @@ def test_offline_queue_uploads_and_maps_remote_ids(base_data):
         assert issue.remote_id is not None
         assert issue.remote_reference.startswith("REMOTE-ISS")
         assert returned.remote_id is not None
+        assert returned.remote_reference.startswith("REMOTE-RET")
         for line in issue.lines:
             assert line.remote_id is not None
-        assignment = (
-            session.query(Assignment)
-            .filter(Assignment.personnel_id == base_data["person_id"])
-            .first()
-        )
-        assert assignment.remote_id is not None
-        assert assignment.remote_id in {row["id"] for row in fake.assignments_store}
-        weapon = session.get(Firearm, base_data["rifle_id"])
-        assert weapon.remote_id is not None
-        lot = session.get(Ammunition, base_data["ammo_id"])
-        assert lot.remote_id is not None
-        assert lot.stock_balance == 120
-        assert (
-            session.query(Transaction)
-            .filter(Transaction.transaction_type == "adjustment")
-            .one()
-            .remote_id
-            is not None
-        )
+        assert session.query(Transaction).count() == 2
 
 
-def test_second_sync_does_not_duplicate(base_data):
-    _prepare_running_data(base_data)
-    fake = FakeClient("http://127.0.0.1:8000/api")
+def test_second_sync_does_not_duplicate(sync_data):
+    fake = _import_reference()
+    _issue_and_return(sync_data)
     service = SyncService(lambda _base: fake)
     first = service.run(
         username="admin", password="test", base_url="http://127.0.0.1:8000/api"
@@ -443,22 +472,63 @@ def test_second_sync_does_not_duplicate(base_data):
     )
     assert first.status == "success"
     assert second.status == "success"
+    assert first.uploaded == 2
     assert second.uploaded == 0
     with db.session_scope() as session:
         assert session.query(SyncQueue).filter(SyncQueue.state == "pending").count() == 0
-        assert session.query(Transaction).count() == 3
+        assert session.query(Transaction).count() == 2
 
 
-def test_permanent_upload_error_marks_queue_failed(base_data):
-    fake = FakeClient("http://127.0.0.1:8000/api")
-    fake.fail_create = True
-    result = SyncService(lambda _base: fake).run(
-        username="admin",
-        password="test",
-        base_url="http://127.0.0.1:8000/api",
-    )
+def test_reference_upload_actions_are_refused(sync_data):
+    fake = _import_reference()
+    with db.session_scope() as session:
+        db.enqueue(
+            session,
+            entity_type="firearm",
+            entity_uuid="999",
+            action="firearm.create",
+            payload={"firearm_id": 999},
+        )
+    result = _run(fake)
+    assert result.status == "partial"
+    with db.session_scope() as session:
+        row = session.query(SyncQueue).filter_by(action="firearm.create").one()
+        assert row.state == "failed"
+        assert "TOWEMS web application" in row.last_error
+
+
+def test_permanent_transaction_error_marks_queue_failed(sync_data):
+    fake = _import_reference()
+    with db.session_scope() as session:
+        admin = session.get(LocalUser, sync_data["admin_id"])
+        person = session.query(Personnel).filter_by(remote_id=20).one()
+        rifle = session.query(Firearm).filter_by(remote_id=40).one()
+        pistol = session.query(Firearm).filter_by(remote_id=41).one()
+        services.issue_firearms(
+            session,
+            actor=admin,
+            personnel_id=person.id,
+            mission_id=None,
+            purpose="Rejected upload test",
+            firearm_lines=[
+                {
+                    "firearm_id": rifle.firearm_id,
+                    "butt_number": rifle.butt_number,
+                },
+                {
+                    "firearm_id": pistol.firearm_id,
+                    "butt_number": pistol.butt_number,
+                },
+            ],
+            ammunition_lines=[],
+            identity_verified=True,
+            acknowledged=True,
+            acknowledgement_name=person.full_name,
+        )
+    fake.fail_issue = True
+    result = _run(fake)
     assert result.status == "partial"
     with db.session_scope() as session:
         failed = session.query(SyncQueue).filter(SyncQueue.state == "failed").all()
-        assert len(failed) == 2
-        assert "Duplicate serial" in failed[0].last_error
+        assert len(failed) == 1
+        assert "Central issuance was rejected" in failed[0].last_error

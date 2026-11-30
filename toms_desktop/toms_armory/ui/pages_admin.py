@@ -391,21 +391,34 @@ class UsersPage(BasePage):
             "User management",
             "Local accounts and role-based access to armory functions.",
         )
-        add = button("ADD USER", primary=True)
-        add.clicked.connect(self._add)
-        edit = button("EDIT")
-        edit.clicked.connect(self._edit)
-        password = button("RESET PASSWORD")
-        password.clicked.connect(self._edit)
+        manage = self.permission("manage_users")
+        self.add_button = button("ADD USER", primary=True)
+        self.add_button.clicked.connect(self._add)
+        self.edit_button = button("EDIT")
+        self.edit_button.clicked.connect(self._edit)
+        self.password_button = button("RESET PASSWORD")
+        self.password_button.clicked.connect(self._edit)
         refresh = button("REFRESH")
         refresh.clicked.connect(self.refresh)
-        for widget in (add, edit, password, refresh):
+        for widget in (self.add_button, self.edit_button, self.password_button):
+            widget.setEnabled(manage)
+            if not manage:
+                widget.setToolTip(
+                    "Only the Local Administrator can manage local accounts."
+                )
+        for widget in (
+            self.add_button,
+            self.edit_button,
+            self.password_button,
+            refresh,
+        ):
             header.add_action(widget)
         layout.addWidget(header)
         self.table = DataTable(
             ["Username", "Display name", "Rank", "Role", "Active", "Last sign-in", "Created"]
         )
-        self.table.doubleClicked.connect(self._edit)
+        if manage:
+            self.table.doubleClicked.connect(self._edit)
         layout.addWidget(self.table, 1)
         self.summary = label("", "Muted")
         layout.addWidget(self.summary)
@@ -430,17 +443,36 @@ class UsersPage(BasePage):
             ]
             ids = [user.id for user in users]
         self.table.set_data(rows, ids=ids, status_column=4)
+        note = (
+            ""
+            if self.permission("manage_users")
+            else " Read-only: only the Local Administrator can add or change accounts."
+        )
         self.summary.setText(
-            f"{len(rows)} local account(s). Password hashes use PBKDF2-HMAC-SHA256."
+            f"{len(rows)} local account(s). Password hashes use PBKDF2-HMAC-SHA256.{note}"
         )
 
     def _add(self):
+        if not self.permission("manage_users"):
+            info(
+                self,
+                "User management",
+                "Only the Local Administrator can manage local accounts.",
+            )
+            return
         dialog = UserDialog(self, actor=self.actor)
         if dialog.exec() == QDialog.Accepted:
             self.refresh()
             self.changed.emit()
 
     def _edit(self):
+        if not self.permission("manage_users"):
+            info(
+                self,
+                "User management",
+                "Only the Local Administrator can manage local accounts.",
+            )
+            return
         user_id = self.table.selected_id()
         if user_id is None:
             info(self, "Users", "Select a local account first.")

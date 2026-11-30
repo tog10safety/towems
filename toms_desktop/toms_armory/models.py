@@ -87,6 +87,7 @@ class Personnel(Base):
     middle_name = Column(String(100), nullable=False, default="")
     last_name = Column(String(100), nullable=False)
     serial_number = Column(String(50), unique=True, nullable=False)
+    armory_card_number = Column(String(40), nullable=True, index=True)
     branch_of_service = Column(String(100), nullable=False, default="")
     unit_id = Column(Integer, ForeignKey("unit.id"), nullable=True, index=True)
     contact_number = Column(String(60), nullable=False, default="")
@@ -170,6 +171,9 @@ class Firearm(Base):
     )
     assigned_unit_id = Column(Integer, ForeignKey("unit.id"), nullable=True)
     storage_location = Column(String(200), nullable=False, default="Armory")
+    basic_load_rounds = Column(Integer, nullable=False, default=0)
+    basic_load_magazines = Column(Integer, nullable=False, default=0)
+    basic_load_magazine_label = Column(String(40), nullable=False, default="")
     date_acquired = Column(Date, nullable=True)
     acquisition_reference = Column(String(160), nullable=False, default="")
     date_last_inspected = Column(Date, nullable=True)
@@ -186,6 +190,10 @@ class Firearm(Base):
     @property
     def is_available(self) -> bool:
         return self.custody_status == "stored" and self.condition_status == "serviceable"
+
+    @property
+    def has_basic_load(self) -> bool:
+        return int(self.basic_load_rounds or 0) > 0
 
 
 class Ammunition(Base):
@@ -321,6 +329,11 @@ class Transaction(Base):
         cascade="all, delete-orphan",
         order_by="TransactionLine.id",
     )
+
+    @property
+    def armorer_label(self) -> str:
+        """Accountability label for the local user who recorded this row."""
+        return "Issued By" if self.transaction_type == "issuance" else "Armorer on Duty"
 
 
 class TransactionLine(Base):

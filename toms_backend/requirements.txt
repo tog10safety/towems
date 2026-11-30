@@ -12,7 +12,9 @@ werkzeug==3.0.3
 gunicorn==23.0.0
 # MRM PDF generation (same versions as the legacy Flask application).
 reportlab==4.2.0
+# QR code image rendering for printable armory cards.
 qrcode==7.4.2
+Pillow==13.0.0
 pyotp==2.9.0
 # Closed-tab browser push for private messages (VAPID + Web Push).
 pywebpush==2.5.0

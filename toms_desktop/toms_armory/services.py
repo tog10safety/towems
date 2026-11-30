@@ -127,6 +127,67 @@ def first_run() -> bool:
         return session.scalar(select(func.count()).select_from(LocalUser)) == 0
 
 
+def enrollment_required() -> bool:
+    """A fresh installation must redeem its signed unit token.
+
+    Existing installations that already have a local administrator predate the
+    enrollment-token feature and keep working without a token. A copied
+    installer creates a fresh data directory with no local users, so it cannot
+    skip activation.
+    """
+    with db.session_scope() as session:
+        if db.get_setting(session, "enrollment_activated_at", "").strip():
+            return False
+        return (
+            session.scalar(select(func.count()).select_from(LocalUser)) or 0
+        ) == 0
+
+
+def record_enrollment(
+    session: Session,
+    payload: dict,
+    *,
+    api_base: str = "",
+    machine_id: str = "",
+    machine_name: str = "",
+) -> dict:
+    """Persist the server-confirmed unit binding before local setup starts."""
+    unit = payload.get("unit") if isinstance(payload, dict) else None
+    if not isinstance(unit, dict) or not unit.get("id"):
+        raise ArmoryError("The server did not return a valid activated unit.")
+    activated_at = str(payload.get("activated_at") or now().isoformat())
+    values = {
+        "enrollment_activated_at": activated_at,
+        "enrollment_installation_id": str(payload.get("installation_id") or ""),
+        "enrollment_download_id": str(payload.get("download_id") or ""),
+        "enrollment_unit_id": str(unit.get("id") or ""),
+        "enrollment_unit_name": str(unit.get("name") or ""),
+        "enrollment_unit_acronym": str(unit.get("acronym") or ""),
+        "enrollment_machine_id": str(machine_id or ""),
+        "enrollment_machine_name": str(machine_name or payload.get("machine_name") or ""),
+    }
+    if api_base:
+        values["api_base"] = str(api_base).rstrip("/")
+    for key, value in values.items():
+        db.set_setting(session, key, value)
+    db.audit(
+        session,
+        username="system",
+        action="activate_unit_enrollment",
+        entity_type="enrollment",
+        entity_id=values["enrollment_installation_id"],
+        reference=values["enrollment_unit_name"],
+        after={
+            "unit_id": values["enrollment_unit_id"],
+            "unit_acronym": values["enrollment_unit_acronym"],
+            "machine_id": values["enrollment_machine_id"],
+            "machine_name": values["enrollment_machine_name"],
+        },
+        note="Signed one-time unit enrollment token redeemed.",
+    )
+    return values
+
+
 def create_initial_admin(
     session: Session,
     *,
@@ -153,13 +214,28 @@ def create_initial_admin(
         role=ROLE_ADMIN,
     )
     session.add(user)
+    # The activation dialog records the binding in its own committed session,
+    # but flush here as well so a direct caller cannot race the pending settings.
+    session.flush()
+    # When a signed activation token has bound this install to a unit, that
+    # binding is authoritative; local setup cannot type in another unit.
+    enrolled_name = db.get_setting(session, "enrollment_unit_name", "").strip()
+    enrolled_acronym = db.get_setting(
+        session, "enrollment_unit_acronym", ""
+    ).strip()
+    if enrolled_name:
+        unit_name = enrolled_name
+        unit_acronym = enrolled_acronym
     if unit_name.strip():
         unit = Unit(
             name=unit_name.strip(),
             acronym=unit_acronym.strip().upper(),
         )
         session.add(unit)
-    session.flush()
+        session.flush()
+        db.set_setting(session, "armory_unit_id", unit.id)
+    else:
+        session.flush()
     db.audit(
         session,
         username=user.username,
@@ -315,8 +391,44 @@ def units(session: Session) -> list[Unit]:
     return list(session.scalars(select(Unit).order_by(Unit.acronym, Unit.name)))
 
 
+def local_armory_unit(session: Session) -> Unit | None:
+    """Return the one unit this desktop is allowed to operate.
+
+    First-run setup stores the local id explicitly. Older databases infer it
+    only when there is no ambiguity: a single unit, or a single setup unit that
+    has not yet been linked to TOWEMS.
+    """
+    configured = db.get_setting(session, "armory_unit_id", "").strip()
+    if configured.isdigit():
+        unit = session.get(Unit, int(configured))
+        if unit is not None:
+            return unit
+    available = list(session.scalars(select(Unit).order_by(Unit.id)))
+    if not available:
+        return None
+    if len(available) == 1:
+        unit = available[0]
+    else:
+        unlinked = [row for row in available if row.remote_id is None]
+        if len(unlinked) == 1:
+            unit = unlinked[0]
+        elif not unlinked:
+            # Upgrade path from a build that imported several units: the
+            # first-run unit is the oldest row; later rows came from sync.
+            unit = available[0]
+        else:
+            unit = None
+    if unit is not None:
+        db.set_setting(session, "armory_unit_id", unit.id)
+    return unit
+
+
 def personnel_rows(session: Session, search: str = "", active_only: bool = False) -> list[Personnel]:
+    unit = local_armory_unit(session)
+    if unit is None:
+        return []
     query = select(Personnel).options(selectinload(Personnel.unit))
+    query = query.where(Personnel.unit_id == unit.id)
     if active_only:
         query = query.where(Personnel.is_active.is_(True))
     search = str(search or "").strip()
@@ -480,9 +592,13 @@ def firearm_rows(
     custody: str = "",
     include_retired: bool = True,
 ) -> list[Firearm]:
+    unit = local_armory_unit(session)
+    if unit is None:
+        return []
     query = select(Firearm).options(
         selectinload(Firearm.assigned_personnel), selectinload(Firearm.assigned_unit)
     )
+    query = query.where(Firearm.assigned_unit_id == unit.id)
     if not include_retired:
         query = query.where(Firearm.custody_status != "retired")
     if firearm_type:
@@ -706,10 +822,14 @@ def inspect_firearm(
 def ammunition_rows(
     session: Session, *, search: str = "", serviceability: str = ""
 ) -> list[Ammunition]:
+    unit = local_armory_unit(session)
+    if unit is None:
+        return []
     query = select(Ammunition).options(
         selectinload(Ammunition.owning_unit),
         selectinload(Ammunition.responsible_custodian),
     )
+    query = query.where(Ammunition.owning_unit_id == unit.id)
     if serviceability:
         query = query.where(Ammunition.serviceability == serviceability)
     search = str(search or "").strip()
@@ -924,6 +1044,132 @@ def assignment_for_type(
     )
 
 
+def basic_load_label(firearm: Firearm) -> str:
+    """Human-readable basic load for registers and issuance summaries."""
+    if firearm is None or not firearm.has_basic_load:
+        return "Not configured"
+    parts: list[str] = []
+    rounds = int(firearm.basic_load_rounds or 0)
+    magazines = int(firearm.basic_load_magazines or 0)
+    if rounds:
+        caliber = f" {firearm.caliber}" if firearm.caliber else ""
+        parts.append(f"{rounds} rds{caliber}")
+    if magazines:
+        parts.append(
+            f"{magazines} {firearm.basic_load_magazine_label or 'Mags'}"
+        )
+    return " · ".join(parts) or "Not configured"
+
+
+def basic_load_allocations_for_firearms(
+    session: Session, firearms: Iterable[Firearm]
+) -> tuple[dict[int, int], list[str]]:
+    """Return the default ammunition lots for the firearms actually selected.
+
+    Lots are selected from the local armory's serviceable, unexpired stock and
+    matched case-insensitively to each firearm's caliber. Allocation is FEFO
+    (first-expiring first) and may span more than one lot when a single lot is
+    short. The function never changes stock; the issue dialog only uses the
+    result to pre-fill its lines and the armorer can still adjust them.
+    """
+    unit = local_armory_unit(session)
+    if unit is None:
+        return {}, ["The local armory unit is not configured."]
+    quantities: dict[int, int] = {}
+    shortfalls: list[str] = []
+    remaining: dict[int, int] = {}
+    seen: set[int] = set()
+    for firearm in firearms:
+        if firearm is None or firearm.id in seen:
+            continue
+        seen.add(firearm.id)
+        required = int(firearm.basic_load_rounds or 0)
+        if required <= 0:
+            continue
+        caliber = str(firearm.caliber or "").strip()
+        if not caliber:
+            shortfalls.append(
+                f"{firearm.firearm_id} has a basic load but no caliber configured."
+            )
+            continue
+        lots = list(
+            session.scalars(
+                select(Ammunition)
+                .where(
+                    Ammunition.owning_unit_id == unit.id,
+                    Ammunition.serviceability == "serviceable",
+                    Ammunition.stock_balance > 0,
+                    func.lower(Ammunition.caliber) == caliber.casefold(),
+                    or_(
+                        Ammunition.expiration_date.is_(None),
+                        Ammunition.expiration_date >= date.today(),
+                    ),
+                )
+                .order_by(
+                    Ammunition.expiration_date.is_(None),
+                    Ammunition.expiration_date,
+                    Ammunition.date_received,
+                    Ammunition.id,
+                )
+            )
+        )
+        need = required
+        for lot in lots:
+            if need <= 0:
+                break
+            available = remaining.setdefault(lot.id, int(lot.stock_balance or 0))
+            if available <= 0:
+                continue
+            take = min(need, available)
+            quantities[lot.id] = quantities.get(lot.id, 0) + take
+            remaining[lot.id] = available - take
+            need -= take
+        if need > 0:
+            shortfalls.append(
+                f"{firearm.firearm_id} needs {required} rounds of {caliber}; "
+                f"{required - need} default round(s) are available in stock."
+            )
+    return quantities, shortfalls
+
+
+def basic_load_allocations(
+    session: Session, personnel_id: int
+) -> tuple[dict[int, int], list[str]]:
+    """Return default ammunition lots for a person's designated firearms."""
+    firearms = [row.firearm for row in active_assignments(session, personnel_id)]
+    return basic_load_allocations_for_firearms(session, firearms)
+
+
+ARMORY_QR_PREFIX = "TOWEMS-ARMORY:"
+
+
+def parse_armory_card_payload(payload: str) -> str:
+    """Extract the card number from a scanned QR value.
+
+    USB QR readers normally type the payload followed by Enter. Accept the
+    explicit TOWEMS prefix and also a raw card number for manually typed cards.
+    """
+    value = str(payload or "").strip()
+    if value.upper().startswith(ARMORY_QR_PREFIX):
+        value = value[len(ARMORY_QR_PREFIX) :].strip()
+    return normalise(value)
+
+
+def personnel_by_armory_card(session: Session, payload: str) -> Personnel | None:
+    """Resolve a scanned card to one active person in this armory unit."""
+    card_number = parse_armory_card_payload(payload)
+    if not card_number:
+        return None
+    unit = local_armory_unit(session)
+    query = select(Personnel).options(selectinload(Personnel.unit)).where(
+        func.upper(Personnel.armory_card_number) == card_number,
+        Personnel.is_active.is_(True),
+    )
+    if unit is not None:
+        query = query.where(Personnel.unit_id == unit.id)
+    return session.scalar(query)
+
+
 def designation_summary(session: Session, person: Personnel) -> dict:
     rows = {row.assignment_type: row.firearm for row in active_assignments(session, person.id)}
     blockers: list[str] = []
@@ -941,6 +1187,10 @@ def designation_summary(session: Session, person: Personnel) -> dict:
                 f"{CUSTODY.get(firearm.custody_status, firearm.custody_status)} / "
                 f"{CONDITIONS.get(firearm.condition_status, firearm.condition_status)}."
             )
+        if firearm is not None and not firearm.has_basic_load:
+            blockers.append(
+                f"{kind.title()} {firearm.butt_number} has no basic ammunition load configured."
+            )
     return {
         "personnel": person,
         "rifle": rows.get("rifle"),
@@ -948,6 +1198,90 @@ def designation_summary(session: Session, person: Personnel) -> dict:
         "blockers": blockers,
         "ready": not blockers,
     }
+
+
+def firearm_issue_blocker(firearm: Firearm | None) -> str:
+    """Explain why a firearm cannot be issued, or return an empty string."""
+    if firearm is None:
+        return "is not registered"
+    if firearm.custody_status != "stored":
+        return "is " + CUSTODY.get(
+            firearm.custody_status, firearm.custody_status
+        ).lower()
+    if firearm.condition_status != "serviceable":
+        return "is " + CONDITIONS.get(
+            firearm.condition_status, firearm.condition_status
+        ).lower()
+    if not firearm.has_basic_load:
+        return "has no basic ammunition load configured"
+    return ""
+
+
+def available_replacement_firearms(
+    session: Session, person: Personnel, kind: str
+) -> list[Firearm]:
+    """Spare, serviceable firearms that may replace an unavailable designation."""
+    unit = local_armory_unit(session)
+    if unit is None:
+        return []
+    query = (
+        select(Firearm)
+        .options(selectinload(Firearm.assigned_personnel))
+        .where(
+            Firearm.assigned_unit_id == unit.id,
+            Firearm.firearm_type == kind,
+            Firearm.custody_status == "stored",
+            Firearm.condition_status == "serviceable",
+            Firearm.basic_load_rounds > 0,
+            or_(
+                Firearm.assigned_personnel_id.is_(None),
+                Firearm.assigned_personnel_id == person.id,
+            ),
+        )
+        .order_by(Firearm.butt_number, Firearm.firearm_id)
+    )
+    return list(session.scalars(query))
+
+
+def issue_readiness(session: Session, person: Personnel) -> dict:
+    """Eligibility for the withdrawal dialog, including replacement weapons.
+
+    A designated firearm is used when it is stored, serviceable and has a
+    basic load. If it is unavailable, the armorer may select any unassigned
+    spare of the same type from this armory. The withdrawal still always
+    covers one rifle and one pistol.
+    """
+    summary = designation_summary(session, person)
+    blockers: list[str] = []
+    if not person.is_active:
+        blockers.append("Personnel record is inactive.")
+    if not person.is_authorized:
+        blockers.append("Personnel is not authorized to receive firearms.")
+    choices: dict[str, list[Firearm]] = {}
+    replacements: dict[str, Firearm] = {}
+    for kind in ("rifle", "pistol"):
+        designated = summary.get(kind)
+        if designated is None:
+            blockers.append(f"No designated {kind}.")
+            choices[kind] = []
+            continue
+        reason = firearm_issue_blocker(designated)
+        if not reason:
+            choices[kind] = [designated]
+            continue
+        replacements[kind] = designated
+        options = available_replacement_firearms(session, person, kind)
+        choices[kind] = options
+        if not options:
+            blockers.append(
+                f"Designated {kind} {designated.butt_number} {reason}; "
+                f"no available {kind} replacement is in the armory."
+            )
+    summary["choices"] = choices
+    summary["replacements"] = replacements
+    summary["blockers"] = blockers
+    summary["ready"] = not blockers
+    return summary
 
 
 def assign_designated_firearms(
@@ -981,6 +1315,11 @@ def assign_designated_firearms(
             raise ArmoryError(f"{firearm.firearm_id} is currently issued.")
         if firearm.condition_status in {"unserviceable", "condemned"}:
             raise ArmoryError(f"{firearm.firearm_id} is not serviceable.")
+        if not firearm.has_basic_load:
+            raise ArmoryError(
+                f"{firearm.firearm_id} has no basic ammunition load configured. "
+                "Configure it in the web Armory register before designating it."
+            )
         if firearm.assigned_unit_id != person.unit_id:
             raise ArmoryError(
                 f"{firearm.firearm_id} belongs to another unit. A person may only be "
@@ -1150,7 +1489,11 @@ def release_assignment(
 
 
 def mission_rows(session: Session, only_ready: bool = False) -> list[Mission]:
+    unit = local_armory_unit(session)
+    if unit is None:
+        return []
     query = select(Mission).options(selectinload(Mission.unit))
+    query = query.where(Mission.unit_id == unit.id)
     if only_ready:
         query = query.where(Mission.order_ready.is_(True))
     return list(
@@ -1169,6 +1512,13 @@ def mission_personnel_ids(session: Session, mission_id: int) -> set[int]:
 
 
 def eligibility_rows(session: Session, mission_id: int | None = None) -> list[dict]:
+    unit = local_armory_unit(session)
+    if unit is None:
+        return []
+    if mission_id is not None:
+        mission = session.get(Mission, mission_id)
+        if mission is None or mission.unit_id != unit.id:
+            return []
     people = personnel_rows(session, active_only=True)
     if mission_id is not None:
         allowed = mission_personnel_ids(session, mission_id)
@@ -1227,16 +1577,31 @@ def issue_firearms(
     supporting_documents: str = "",
 ) -> Transaction:
     _check(actor, "issue")
+    armory_unit = local_armory_unit(session)
+    if armory_unit is None:
+        raise ArmoryError(
+            "The local armory unit is not configured. Complete first-run setup before "
+            "recording transactions."
+        )
     if not identity_verified:
         raise ArmoryError("Verify the person's identity before releasing any firearm.")
     person = session.get(Personnel, personnel_id)
     if person is None or not person.is_active:
         raise ArmoryError("Choose an active personnel record.")
+    if person.unit_id != armory_unit.id:
+        raise ArmoryError(
+            f"This desktop records transactions only for {armory_unit.label()}. "
+            "The selected person belongs to another unit."
+        )
     if not person.is_authorized:
         raise ArmoryError("This person is not authorized to receive firearms.")
     _validate_acknowledgement(person, acknowledged, acknowledgement_name)
     mission = session.get(Mission, mission_id) if mission_id else None
     if mission is not None:
+        if mission.unit_id != armory_unit.id:
+            raise ArmoryError(
+                "The selected Mission Order belongs to another armory unit."
+            )
         if not mission.order_ready:
             raise ArmoryError(
                 mission.order_error or "The linked Mission Order is not ready for release."
@@ -1262,6 +1627,7 @@ def issue_firearms(
             Transaction.personnel_id == person.id,
             Transaction.transaction_type == "issuance",
             Transaction.status == "open",
+            Transaction.unit_id == armory_unit.id,
         )
     )
     if active_issue is not None:
@@ -1269,7 +1635,9 @@ def issue_firearms(
             f"This person already has open issue {active_issue.reference_number}. "
             "Record the return first."
         )
-    submitted: dict[str, dict] = {}
+    selected: list[tuple[Firearm, dict]] = []
+    selected_types: dict[str, str] = {}
+    seen_ids: set[str] = set()
     for line in firearm_lines:
         identifier = str(line.get("firearm_id") or "").strip()
         butt = normalise(line.get("butt_number"))
@@ -1283,24 +1651,68 @@ def issue_firearms(
             ),
             None,
         )
-        if assignment is None:
-            raise ArmoryError(f"{identifier} is not designated to this person.")
-        firearm = assignment.firearm
-        if normalise(firearm.butt_number) != butt:
-            raise ArmoryError(f"{identifier} / {butt} does not match the designated firearm.")
-        if not firearm.is_available:
-            raise ArmoryError(
-                f"{firearm.firearm_id} is not stored and serviceable for issue."
+        if assignment is not None:
+            firearm = assignment.firearm
+        else:
+            firearm = session.scalar(
+                select(Firearm).where(Firearm.firearm_id == identifier)
             )
+            if firearm is None:
+                raise ArmoryError(
+                    f"{identifier} is not a registered firearm in this armory."
+                )
+        if firearm.firearm_type in selected_types:
+            raise ArmoryError(
+                f"Only one {firearm.firearm_type} may be withdrawn in a transaction."
+            )
+        key = firearm.firearm_id.lower()
+        if key in seen_ids:
+            raise ArmoryError(f"{identifier} is listed more than once.")
+        seen_ids.add(key)
+        if firearm.assigned_unit_id != armory_unit.id:
+            raise ArmoryError(
+                f"{identifier} belongs to another armory unit and cannot be issued here."
+            )
+        designated = by_type.get(firearm.firearm_type)
+        if designated is None:
+            raise ArmoryError(
+                f"This person has no designated {firearm.firearm_type}; "
+                f"{identifier} cannot be issued."
+            )
+        if normalise(firearm.butt_number) != butt:
+            raise ArmoryError(f"{identifier} / {butt} does not match the firearm record.")
+        reason = firearm_issue_blocker(firearm)
+        if reason:
+            raise ArmoryError(f"{firearm.firearm_id} {reason} and cannot be issued.")
+        if assignment is None:
+            if not firearm_issue_blocker(designated.firearm):
+                raise ArmoryError(
+                    f"{designated.firearm.firearm_id} is available; issue the designated "
+                    f"{firearm.firearm_type} instead of a replacement."
+                )
+            if firearm.assigned_personnel_id not in (None, person.id):
+                raise ArmoryError(
+                    f"{firearm.firearm_id} is designated to another person and cannot "
+                    "be used as a replacement."
+                )
         if line.get("inspection_status", "serviceable") != "serviceable":
             raise ArmoryError(f"{identifier} did not pass the physical inspection.")
-        submitted[firearm.firearm_id] = line
-    expected_ids = {row.firearm.firearm_id for row in assigned}
-    missing = expected_ids - set(submitted)
-    if missing:
+        open_line = session.scalar(
+            select(TransactionLine.id)
+            .join(Transaction, TransactionLine.transaction_id == Transaction.id)
+            .where(
+                TransactionLine.firearm_id == firearm.id,
+                Transaction.transaction_type == "issuance",
+                Transaction.status == "open",
+            )
+        )
+        if open_line is not None:
+            raise ArmoryError(f"{firearm.firearm_id} is already on an open issuance.")
+        selected.append((firearm, line))
+        selected_types[firearm.firearm_type] = firearm.firearm_id
+    if set(selected_types) != {"rifle", "pistol"}:
         raise ArmoryError(
-            "All designated firearms must be accounted for at issue. Missing: "
-            + ", ".join(sorted(missing))
+            "Both the designated rifle and pistol must be accounted for at issue."
         )
 
     ammo_quantities: dict[int, int] = {}
@@ -1315,6 +1727,10 @@ def issue_firearms(
         lot = session.get(Ammunition, ammo_id)
         if lot is None:
             raise ArmoryError("One of the ammunition lots no longer exists.")
+        if lot.owning_unit_id != armory_unit.id:
+            raise ArmoryError(
+                f"{lot.ammunition_id} belongs to another armory unit and cannot be issued here."
+            )
         if lot.serviceability != "serviceable":
             raise ArmoryError(f"{lot.ammunition_id} is not serviceable.")
         if lot.expiration_date and lot.expiration_date < date.today():
@@ -1326,7 +1742,7 @@ def issue_firearms(
             )
         ammo_quantities[ammo_id] = ammo_quantities.get(ammo_id, 0) + quantity
 
-    unit = mission.unit if mission is not None and mission.unit else person.unit
+    unit = armory_unit
     transaction = Transaction(
         reference_number=_unique_reference(session, "ISS"),
         transaction_type="issuance",
@@ -1354,9 +1770,16 @@ def issue_firearms(
     transaction.inspection_remarks = str(inspection_remarks or "").strip()
     session.add(transaction)
     session.flush()
-    for assignment in assigned:
-        firearm = assignment.firearm
-        line = submitted[firearm.firearm_id]
+    for firearm, line in selected:
+        designated = by_type[firearm.firearm_type]
+        is_replacement = designated.firearm.id != firearm.id
+        remarks = str(line.get("inspection_remarks") or "").strip()
+        if is_replacement:
+            replacement_note = (
+                f"Replacement for designated {designated.firearm.firearm_id}, "
+                "which was unavailable."
+            )
+            remarks = f"{remarks} {replacement_note}".strip()
         session.add(
             TransactionLine(
                 transaction_id=transaction.id,
@@ -1369,7 +1792,7 @@ def issue_firearms(
                 model=firearm.model,
                 caliber=firearm.caliber,
                 condition_status="serviceable",
-                inspection_remarks=str(line.get("inspection_remarks") or "").strip(),
+                inspection_remarks=remarks,
             )
         )
         firearm.custody_status = "issued"
@@ -1379,7 +1802,7 @@ def issue_firearms(
             inspected_by=_actor_name(actor),
             inspected_at=now(),
             condition_status="serviceable",
-            remarks=str(line.get("inspection_remarks") or "").strip(),
+            remarks=remarks,
             transaction_id=transaction.id,
             sync_state="local_only",
         )
@@ -1396,6 +1819,8 @@ def issue_firearms(
                 "butt_number": firearm.butt_number,
                 "personnel_id": person.id,
                 "personnel": person.full_name,
+                "designated_firearm_id": designated.firearm.firearm_id,
+                "replacement": is_replacement,
             },
             note=mission.mission_number if mission else purpose,
         )
@@ -1446,7 +1871,27 @@ def issue_firearms(
 # ---------------------------------------------------------------------------
 
 
+def open_issue_for_person(
+    session: Session, personnel_id: int
+) -> Transaction | None:
+    """Return the one open issuance for a person in this armory, if any."""
+    unit = local_armory_unit(session)
+    if unit is None:
+        return None
+    return session.scalar(
+        select(Transaction).where(
+            Transaction.personnel_id == personnel_id,
+            Transaction.transaction_type == "issuance",
+            Transaction.status == "open",
+            Transaction.unit_id == unit.id,
+        )
+    )
+
+
 def open_issues(session: Session) -> list[Transaction]:
+    unit = local_armory_unit(session)
+    if unit is None:
+        return []
     return list(
         session.scalars(
             select(Transaction)
@@ -1457,6 +1902,7 @@ def open_issues(session: Session) -> list[Transaction]:
             .where(
                 Transaction.transaction_type == "issuance",
                 Transaction.status == "open",
+                Transaction.unit_id == unit.id,
             )
             .order_by(Transaction.transaction_at.desc())
         )
@@ -1478,9 +1924,20 @@ def return_firearms(
     supporting_documents: str = "",
 ) -> Transaction:
     _check(actor, "return")
+    armory_unit = local_armory_unit(session)
+    if armory_unit is None:
+        raise ArmoryError(
+            "The local armory unit is not configured. Complete first-run setup before "
+            "recording transactions."
+        )
     issuance = session.get(Transaction, issuance_id)
     if issuance is None or issuance.transaction_type != "issuance":
         raise ArmoryError("Choose an original issuance.")
+    if issuance.unit_id != armory_unit.id:
+        raise ArmoryError(
+            f"This desktop records returns only for {armory_unit.label()}. "
+            "The selected issuance belongs to another unit."
+        )
     if issuance.status != "open":
         raise ArmoryError("That issuance is already closed.")
     if not identity_verified:
@@ -1561,6 +2018,11 @@ def return_firearms(
         firearm = session.get(Firearm, line.firearm_id)
         if firearm is None:
             raise ArmoryError(f"{line.firearm_id_snapshot} is no longer registered.")
+        if firearm.assigned_unit_id != armory_unit.id:
+            raise ArmoryError(
+                f"{firearm.firearm_id} belongs to another armory unit and cannot be "
+                "returned here."
+            )
         if firearm.custody_status != "issued":
             raise ArmoryError(f"{firearm.firearm_id} is not currently issued.")
         condition = str(item.get("condition_status") or "serviceable")
@@ -1617,6 +2079,11 @@ def return_firearms(
         lot = session.get(Ammunition, line.ammunition_id)
         if lot is None:
             raise ArmoryError(f"{line.ammunition_name} is no longer registered.")
+        if lot.owning_unit_id != armory_unit.id:
+            raise ArmoryError(
+                f"{lot.ammunition_id} belongs to another armory unit and cannot be "
+                "returned here."
+            )
         consumed = line.quantity - quantity
         if consumed:
             note = (
@@ -1683,11 +2150,15 @@ def transaction_rows(
     status: str = "",
     limit: int = 1000,
 ) -> list[Transaction]:
+    unit = local_armory_unit(session)
+    if unit is None:
+        return []
     query = select(Transaction).options(
         selectinload(Transaction.lines),
         selectinload(Transaction.mission),
         selectinload(Transaction.personnel),
     )
+    query = query.where(Transaction.unit_id == unit.id)
     if transaction_type:
         query = query.where(Transaction.transaction_type == transaction_type)
     if status:
@@ -1716,25 +2187,57 @@ def transaction_rows(
 
 
 def dashboard(session: Session) -> dict:
-    total = session.scalar(select(func.count()).select_from(Firearm)) or 0
+    unit = local_armory_unit(session)
+    if unit is None:
+        return {
+            "total": 0,
+            "stored": 0,
+            "issued": 0,
+            "ammo_stock": 0,
+            "ammo_lots": 0,
+            "open_issues": 0,
+            "inspection_due": 0,
+            "unserviceable": 0,
+            "pending_sync": db.pending_sync_count(session),
+            "failed_sync": db.failed_sync_count(session),
+            "recent": [],
+        }
+    total = session.scalar(
+        select(func.count()).select_from(Firearm).where(Firearm.assigned_unit_id == unit.id)
+    ) or 0
     stored = session.scalar(
-        select(func.count()).select_from(Firearm).where(Firearm.custody_status == "stored")
+        select(func.count())
+        .select_from(Firearm)
+        .where(Firearm.assigned_unit_id == unit.id, Firearm.custody_status == "stored")
     ) or 0
     issued = session.scalar(
-        select(func.count()).select_from(Firearm).where(Firearm.custody_status == "issued")
+        select(func.count())
+        .select_from(Firearm)
+        .where(Firearm.assigned_unit_id == unit.id, Firearm.custody_status == "issued")
     ) or 0
-    ammo_stock = session.scalar(select(func.sum(Ammunition.stock_balance))) or 0
-    ammo_lots = session.scalar(select(func.count()).select_from(Ammunition)) or 0
+    ammo_stock = session.scalar(
+        select(func.sum(Ammunition.stock_balance)).where(Ammunition.owning_unit_id == unit.id)
+    ) or 0
+    ammo_lots = session.scalar(
+        select(func.count())
+        .select_from(Ammunition)
+        .where(Ammunition.owning_unit_id == unit.id)
+    ) or 0
     open_issue_count = session.scalar(
         select(func.count())
         .select_from(Transaction)
-        .where(Transaction.transaction_type == "issuance", Transaction.status == "open")
+        .where(
+            Transaction.transaction_type == "issuance",
+            Transaction.status == "open",
+            Transaction.unit_id == unit.id,
+        )
     ) or 0
     cut = date.today() - timedelta(days=INSPECTION_DUE_DAYS)
     due = session.scalar(
         select(func.count())
         .select_from(Firearm)
         .where(
+            Firearm.assigned_unit_id == unit.id,
             Firearm.custody_status != "retired",
             or_(Firearm.date_last_inspected.is_(None), Firearm.date_last_inspected <= cut),
         )
@@ -1742,7 +2245,10 @@ def dashboard(session: Session) -> dict:
     unserviceable = session.scalar(
         select(func.count())
         .select_from(Firearm)
-        .where(Firearm.condition_status != "serviceable")
+        .where(
+            Firearm.assigned_unit_id == unit.id,
+            Firearm.condition_status != "serviceable",
+        )
     ) or 0
     pending = db.pending_sync_count(session)
     failed = db.failed_sync_count(session)
@@ -1763,6 +2269,9 @@ def dashboard(session: Session) -> dict:
 
 
 def transaction_by_id(session: Session, transaction_id: int) -> Transaction | None:
+    unit = local_armory_unit(session)
+    if unit is None:
+        return None
     return session.scalar(
         select(Transaction)
         .options(
@@ -1771,13 +2280,20 @@ def transaction_by_id(session: Session, transaction_id: int) -> Transaction | No
             selectinload(Transaction.personnel),
             selectinload(Transaction.unit),
         )
-        .where(Transaction.id == transaction_id)
+        .where(Transaction.id == transaction_id, Transaction.unit_id == unit.id)
     )
 
 
 def assignment_history(session: Session, personnel_id: int | None = None) -> list[Assignment]:
+    unit = local_armory_unit(session)
+    if unit is None:
+        return []
     query = select(Assignment).options(
         selectinload(Assignment.firearm), selectinload(Assignment.personnel)
+    )
+    query = query.where(
+        Assignment.personnel.has(Personnel.unit_id == unit.id),
+        Assignment.firearm.has(Firearm.assigned_unit_id == unit.id),
     )
     if personnel_id:
         query = query.where(Assignment.personnel_id == personnel_id)
@@ -1809,4 +2325,7 @@ def seed_reference_units(session: Session) -> None:
     """Add one local unit only when no unit exists and sync has never run."""
     if session.scalar(select(func.count()).select_from(Unit)):
         return
-    session.add(Unit(name="Main Armory", acronym="MAIN"))
+    unit = Unit(name="Main Armory", acronym="MAIN")
+    session.add(unit)
+    session.flush()
+    db.set_setting(session, "armory_unit_id", unit.id)

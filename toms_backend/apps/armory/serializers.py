@@ -22,15 +22,50 @@ from .models import (
 from .services import user_unit_ids
 
 
+class DesktopRedownloadRequestSerializer(serializers.Serializer):
+    """A Logistics Officer's reason for asking for the installer again."""
+
+    reason = serializers.CharField(
+        max_length=500, allow_blank=False, trim_whitespace=True
+    )
+
+
+class DesktopRedownloadDecisionSerializer(serializers.Serializer):
+    """An Administrator's decision on a pending re-download request."""
+
+    installation = serializers.IntegerField(min_value=1)
+    approve = serializers.BooleanField()
+    note = serializers.CharField(
+        max_length=500, required=False, allow_blank=True, trim_whitespace=True
+    )
+
+
+class DesktopEnrollmentActivationSerializer(serializers.Serializer):
+    """The fresh desktop install redeems its one-time unit token."""
+
+    token = serializers.CharField(
+        max_length=4096, allow_blank=False, trim_whitespace=True
+    )
+    machine_id = serializers.CharField(
+        max_length=128, allow_blank=False, trim_whitespace=True
+    )
+    machine_name = serializers.CharField(
+        max_length=255, required=False, allow_blank=True, trim_whitespace=True
+    )
+    app_version = serializers.CharField(
+        max_length=40, required=False, allow_blank=True, trim_whitespace=True
+    )
+
+
 def _user_name(user) -> str:
     if user is None:
         return ""
     getter = getattr(user, "get_full_name", None)
     return getter() if callable(getter) else ""
 
-
 class UserSummarySerializer(serializers.ModelSerializer):
     name = serializers.SerializerMethodField()
+    armory_id_number = serializers.SerializerMethodField()
     unit_name = serializers.CharField(source="unit.name", read_only=True)
     unit_acronym = serializers.CharField(source="unit.acronym", read_only=True)
 
@@ -46,11 +81,16 @@ class UserSummarySerializer(serializers.ModelSerializer):
             "unit",
             "unit_name",
             "unit_acronym",
+            "armory_id_number",
             "is_active",
         ]
 
     def get_name(self, obj) -> str:
         return _user_name(obj)
+
+    def get_armory_id_number(self, obj) -> str:
+        identity = getattr(obj, "armory_identity", None)
+        return identity.card_number if identity is not None else ""
 
 
 class FirearmSummarySerializer(serializers.ModelSerializer):
@@ -62,10 +102,11 @@ class FirearmSummarySerializer(serializers.ModelSerializer):
         source="get_custody_status_display", read_only=True
     )
     available = serializers.BooleanField(read_only=True)
-    assigned_unit_name = serializers.CharField(source="assigned_unit.name", read_only=True)
-    assigned_unit_acronym = serializers.CharField(
-        source="assigned_unit.acronym", read_only=True
+    basic_load_configured = serializers.BooleanField(
+        source="has_basic_load", read_only=True
     )
+    assigned_unit_name = serializers.CharField(source="assigned_unit.name", read_only=True)
+    assigned_unit_acronym = serializers.CharField(source="assigned_unit.acronym", read_only=True)
     assigned_personnel_name = serializers.SerializerMethodField()
 
     class Meta:
@@ -89,6 +130,10 @@ class FirearmSummarySerializer(serializers.ModelSerializer):
             "assigned_unit_acronym",
             "assigned_personnel_name",
             "available",
+            "basic_load_rounds",
+            "basic_load_magazines",
+            "basic_load_magazine_label",
+            "basic_load_configured",
         ]
 
     def get_assigned_personnel_name(self, obj) -> str:
@@ -105,10 +150,11 @@ class FirearmSerializer(serializers.ModelSerializer):
         source="get_custody_status_display", read_only=True
     )
     available = serializers.BooleanField(read_only=True)
-    assigned_unit_name = serializers.CharField(source="assigned_unit.name", read_only=True)
-    assigned_unit_acronym = serializers.CharField(
-        source="assigned_unit.acronym", read_only=True
+    basic_load_configured = serializers.BooleanField(
+        source="has_basic_load", read_only=True
     )
+    assigned_unit_name = serializers.CharField(source="assigned_unit.name", read_only=True)
+    assigned_unit_acronym = serializers.CharField(source="assigned_unit.acronym", read_only=True)
     assigned_personnel_name = serializers.SerializerMethodField()
     assigned_personnel_rank = serializers.CharField(
         source="assigned_personnel.rank", read_only=True
@@ -141,6 +187,10 @@ class FirearmSerializer(serializers.ModelSerializer):
             "assigned_unit_name",
             "assigned_unit_acronym",
             "storage_location",
+            "basic_load_rounds",
+            "basic_load_magazines",
+            "basic_load_magazine_label",
+            "basic_load_configured",
             "date_last_inspected",
             "remarks",
             "registered_by_name",
@@ -409,6 +459,7 @@ class AmmunitionSerializer(serializers.ModelSerializer):
 
 class AssignmentSerializer(serializers.ModelSerializer):
     personnel_name = serializers.SerializerMethodField()
+    armory_id_number = serializers.SerializerMethodField()
     rank = serializers.CharField(source="user.rank", read_only=True)
     serial_number = serializers.CharField(source="user.serial_number", read_only=True)
     branch_of_service = serializers.CharField(
@@ -427,6 +478,7 @@ class AssignmentSerializer(serializers.ModelSerializer):
             "id",
             "user",
             "personnel_name",
+            "armory_id_number",
             "rank",
             "serial_number",
             "branch_of_service",
@@ -442,10 +494,18 @@ class AssignmentSerializer(serializers.ModelSerializer):
             "released_at",
             "released_by_name",
             "notes",
+            "acknowledged_at",
+            "acknowledgement_name",
+            "is_acknowledged",
         ]
+        read_only_fields = ["acknowledged_at", "acknowledgement_name", "is_acknowledged"]
 
     def get_personnel_name(self, obj) -> str:
         return _user_name(obj.user)
+
+    def get_armory_id_number(self, obj) -> str:
+        identity = getattr(obj.user, "armory_identity", None)
+        return identity.card_number if identity is not None else ""
 
     def get_assigned_by_name(self, obj) -> str:
         return _user_name(obj.assigned_by)
@@ -760,6 +820,22 @@ class AssignmentWriteSerializer(serializers.Serializer):
         if not attrs.get("rifle_firearm_id") and not attrs.get("pistol_firearm_id"):
             raise serializers.ValidationError(
                 "Choose the designated rifle, the designated pistol, or both."
+            )
+        return attrs
+
+
+class DesignationAcknowledgementSerializer(serializers.Serializer):
+    acknowledged = serializers.BooleanField()
+
+    def validate(self, attrs):
+        if not attrs.get("acknowledged"):
+            raise serializers.ValidationError(
+                {
+                    "acknowledged": (
+                        "You must confirm that you concur with the designation "
+                        "and have signed the armory card."
+                    )
+                }
             )
         return attrs
 

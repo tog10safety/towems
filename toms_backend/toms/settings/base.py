@@ -343,6 +343,31 @@ LEGACY_LOGO_DIR = PROJECT_ROOT / "static" / "unit_logos"
 # Static images reused by the MRM PDF (page footer, default logo, risk matrix).
 LEGACY_STATIC_DIR = PROJECT_ROOT / "static"
 
+# --------------------------------------------------------------------------
+# TOWEMS Armory Desktop installer
+# --------------------------------------------------------------------------
+# The setup executable is never exposed as a static file. It is served only
+# by the authenticated, one-time armory download endpoint. Point this at the
+# private copy on the server; the repository build output is the development
+# default. Set ARMORY_DESKTOP_INSTALLER_VERSION when publishing a new build.
+_installer_path = env("ARMORY_DESKTOP_INSTALLER_PATH")
+ARMORY_DESKTOP_INSTALLER_PATH = (
+    Path(_installer_path).expanduser()
+    if _installer_path
+    else PROJECT_ROOT / "toms_desktop" / "dist" / "TOWEMS-Armory-Setup.exe"
+)
+ARMORY_DESKTOP_INSTALLER_VERSION = env("ARMORY_DESKTOP_INSTALLER_VERSION", "1.0.0")
+# The one-time activation token is signed with this key. Set a dedicated
+# value in deployment so rotating SECRET_KEY does not invalidate tokens that
+# are already sitting in a Logistics Officer's hands. Empty falls back to
+# Django's SECRET_KEY for local development.
+ARMORY_DESKTOP_ENROLLMENT_SIGNING_KEY = env(
+    "ARMORY_DESKTOP_ENROLLMENT_SIGNING_KEY", ""
+)
+ARMORY_DESKTOP_ENROLLMENT_TOKEN_TTL_DAYS = int(
+    env("ARMORY_DESKTOP_ENROLLMENT_TOKEN_TTL_DAYS", "30")
+)
+
 LOGGING = {
     "version": 1,
     "disable_existing_loggers": False,

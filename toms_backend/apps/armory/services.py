@@ -9,8 +9,12 @@ tests and any later command-line or Android client.
 from __future__ import annotations
 
 import datetime as dt
+import shutil
+import uuid
 from collections import defaultdict
+from pathlib import Path
 
+from django.conf import settings
 from django.db import transaction as db_transaction
 from django.db.models import F, Q, Sum
 from django.utils.dateparse import parse_date
@@ -20,6 +24,7 @@ from apps.core import timeutils
 from apps.core.audit import log_action, snapshot
 from apps.core.scoping import accessible_unit_ids
 from apps.ops.models import Mission, MissionPersonnel
+from apps.ops.notifications import complete_action, notify
 
 from .models import (
     Ammunition,
@@ -29,13 +34,19 @@ from .models import (
     Firearm,
     FirearmInspection,
     FirearmSerialChange,
+    PersonnelArmoryIdentity,
     PersonnelFirearmAssignment,
+    generate_armory_card_number,
     normalise_identifier,
 )
 
 #: A firearm is due for inspection when this many days have passed since its
 #: last recorded inspection. It is a monitoring threshold, not a legal limit.
 INSPECTION_DUE_DAYS = 30
+
+#: One open bell action covers every firearm designated in the same event.
+DESIGNATION_NOTIFICATION_TYPE = "armory_designation"
+DESIGNATION_ACTION_URL = "/armory?tab=my"
 
 
 class ArmoryError(Exception):
@@ -201,6 +212,9 @@ def _firearm_snapshot(firearm: Firearm) -> dict:
             "manufacturer",
             "model",
             "caliber",
+            "basic_load_rounds",
+            "basic_load_magazines",
+            "basic_load_magazine_label",
             "condition_status",
             "custody_status",
             "assigned_personnel_id",
@@ -368,6 +382,12 @@ def eligible_personnel(mission: Mission | None = None, *, actor=None) -> list[di
                 f"{pistol.firearm.get_custody_status_display().lower()} / "
                 f"{pistol.firearm.get_condition_status_display().lower()}."
             )
+        for kind, assignment in (("Rifle", rifle), ("Pistol", pistol)):
+            if assignment is not None and not assignment.firearm.has_basic_load:
+                blockers.append(
+                    f"{kind} {assignment.firearm.butt_number} has no basic ammunition "
+                    "load configured."
+                )
         if user.id in open_issues:
             blockers.append(
                 f"Already issued under {open_issues[user.id].reference_number}; "
@@ -382,6 +402,11 @@ def eligible_personnel(mission: Mission | None = None, *, actor=None) -> list[di
                 "name": _actor_name(user),
                 "rank": user.rank or "",
                 "serial_number": user.serial_number or "",
+                "armory_id_number": (
+                    user.armory_identity.card_number
+                    if getattr(user, "armory_identity", None) is not None
+                    else ""
+                ),
                 "branch_of_service": user.branch_of_service or "",
                 "unit": user.unit.acronym if getattr(user, "unit", None) else "",
                 "mission_role": mission_role,
@@ -423,6 +448,10 @@ def _assignment_payload(assignment: PersonnelFirearmAssignment | None):
         "custody_label": firearm.get_custody_status_display(),
         "available": firearm.is_available,
         "storage_location": firearm.storage_location,
+        "basic_load_rounds": firearm.basic_load_rounds,
+        "basic_load_magazines": firearm.basic_load_magazines,
+        "basic_load_magazine_label": firearm.basic_load_magazine_label,
+        "basic_load_configured": firearm.has_basic_load,
     }
 
 
@@ -638,6 +667,11 @@ def _validate_assignable_firearm(user: User, firearm: Firearm, assignment_type: 
             f"{firearm.firearm_id} is {firearm.get_condition_status_display().lower()} "
             "and cannot be designated."
         )
+    if not firearm.has_basic_load:
+        raise ArmoryError(
+            f"{firearm.firearm_id} has no basic ammunition load configured. "
+            "Configure its basic load in the firearm register before designating it."
+        )
     if user.unit_id is None:
         raise ArmoryError("The selected person has no unit.")
     if firearm.assigned_unit_id != user.unit_id:
@@ -645,6 +679,181 @@ def _validate_assignable_firearm(user: User, firearm: Firearm, assignment_type: 
             f"{firearm.firearm_id} belongs to another unit. A person may only be "
             "designated a firearm from their own armory."
         )
+
+
+def ensure_armory_identity(user: User) -> PersonnelArmoryIdentity:
+    """Return the person's permanent armory card identity, creating it once.
+
+    The number is derived from the personnel primary key and the year of first
+    designation. Existing accounts keep the same card across reassignments.
+    """
+    identity, _created = PersonnelArmoryIdentity.objects.get_or_create(
+        user_id=user.pk,
+        defaults={"card_number": generate_armory_card_number(user.pk)},
+    )
+    return identity
+
+
+def _signature_source_path(user) -> Path | None:
+    """Return the holder's current profile signature file, if it exists."""
+    filename = str(getattr(user, "signature_filename", "") or "").strip()
+    if not filename or Path(filename).name != filename:
+        return None
+    path = Path(settings.LEGACY_SIGNATURE_DIR) / filename
+    return path if path.is_file() else None
+
+
+def has_armory_signature(user) -> bool:
+    """Whether the holder has a signature that can be printed on a card."""
+    return _signature_source_path(user) is not None
+
+
+def _snapshot_armory_signature(user) -> str:
+    """Copy the profile signature so a later profile change cannot alter a card."""
+    source = _signature_source_path(user)
+    if source is None:
+        raise ArmoryError(
+            "Upload your profile signature before acknowledging the designation. "
+            "The armory card must show the signature you signed it with."
+        )
+    suffix = source.suffix.lower() or ".png"
+    target_dir = Path(settings.LEGACY_SIGNATURE_DIR) / "armory"
+    reference = f"armory-signature-{user.pk}-{uuid.uuid4().hex[:16]}{suffix}"
+    try:
+        target_dir.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, target_dir / reference)
+    except OSError as exc:
+        raise ArmoryError(
+            "Your signature could not be stored. Upload it again and retry."
+        ) from exc
+    return reference
+
+
+def _designation_summary(rows) -> str:
+    parts = []
+    for row in rows:
+        firearm = row.firearm
+        label = f"{row.get_assignment_type_display()} {firearm.firearm_id}"
+        if firearm.butt_number:
+            label += f" (butt {firearm.butt_number})"
+        parts.append(label)
+    return ", ".join(parts)
+
+
+def _sync_designation_notification(user, *, actor=None):
+    """Keep one open bell action for the holder's unsigned designations.
+
+    A designation replacement closes the previous action and opens a fresh one,
+    because the holder must sign again for the replacement firearm.
+    """
+    pending = list(
+        PersonnelFirearmAssignment.objects.select_related("firearm")
+        .filter(user_id=user.pk, is_active=True, acknowledged_at__isnull=True)
+        .order_by("assigned_at", "pk")
+    )
+    complete_action(
+        related_type=DESIGNATION_NOTIFICATION_TYPE,
+        related_ids=user.pk,
+        actor=actor,
+        note="Designation acknowledgement is no longer pending.",
+    )
+    if not pending:
+        return []
+    notify(
+        user,
+        title="Concur with your firearm designation",
+        message=(
+            f"The armory designated {_designation_summary(pending)} to you. "
+            "Open My Armory, review the designation, then acknowledge and sign "
+            "your armory card."
+        ),
+        level="warning",
+        category="armory",
+        priority="high",
+        related=(DESIGNATION_NOTIFICATION_TYPE, user.pk),
+        actor=actor,
+        requires_action=True,
+        action_label="Acknowledge and sign armory card",
+        action_url=DESIGNATION_ACTION_URL,
+    )
+    return pending
+
+
+def acknowledge_designations(*, user: User, actor=None, request=None):
+    """Record the holder's concurrence and freeze their signature on the card.
+
+    Only the designated holder can call this. Every active designation that is
+    still unsigned is covered by one acknowledgement, so a person with a rifle
+    and a pistol signs once for the pair.
+    """
+    if user is None or not getattr(user, "is_authenticated", False):
+        raise ArmoryError("Sign in as the designated person to acknowledge.")
+    if not has_armory_signature(user):
+        raise ArmoryError(
+            "Upload your profile signature before acknowledging the designation. "
+            "The armory card must show the signature you signed it with."
+        )
+    with db_transaction.atomic():
+        locked_user = User.objects.select_for_update().get(pk=user.pk)
+        rows = list(
+            PersonnelFirearmAssignment.objects.select_for_update()
+            .select_related("firearm")
+            .filter(
+                user_id=locked_user.pk,
+                is_active=True,
+                acknowledged_at__isnull=True,
+            )
+            .order_by("assigned_at", "pk")
+        )
+        if not rows:
+            raise ArmoryError("There is no pending firearm designation to acknowledge.")
+        signature_filename = _snapshot_armory_signature(locked_user)
+        acknowledged_at = timeutils.now()
+        acknowledged_name = locked_user.get_full_name() or locked_user.username
+        for row in rows:
+            before = snapshot(
+                row,
+                [
+                    "acknowledged_at",
+                    "acknowledgement_signature",
+                    "acknowledgement_name",
+                ],
+            )
+            row.acknowledged_at = acknowledged_at
+            row.acknowledged_by = locked_user
+            row.acknowledgement_signature = signature_filename
+            row.acknowledgement_name = acknowledged_name
+            row.save(
+                update_fields=[
+                    "acknowledged_at",
+                    "acknowledged_by",
+                    "acknowledgement_signature",
+                    "acknowledgement_name",
+                    "updated_at",
+                ]
+            )
+            _audit(
+                action="acknowledge_firearm_assignment",
+                entity_type="armory_assignment",
+                entity_id=row.pk,
+                actor=locked_user,
+                before=before,
+                after={
+                    "acknowledged_at": acknowledged_at.isoformat(),
+                    "acknowledgement_name": acknowledged_name,
+                    "acknowledgement_signature": signature_filename,
+                },
+                reference=row.firearm.firearm_id,
+                note="Holder acknowledged the designation and signed the armory card.",
+                request=request,
+            )
+    complete_action(
+        related_type=DESIGNATION_NOTIFICATION_TYPE,
+        related_ids=locked_user.pk,
+        actor=locked_user,
+        note="Acknowledged and signed the armory card.",
+    )
+    return rows
 
 
 def assign_designated_firearms(
@@ -675,8 +884,10 @@ def assign_designated_firearms(
         raise ArmoryError("Choose at least one designated firearm.")
 
     result: list[PersonnelFirearmAssignment] = []
+    created_any = False
     with db_transaction.atomic():
         locked_user = User.objects.get(pk=user.pk)
+        ensure_armory_identity(locked_user)
         for assignment_type, identifier in requested.items():
             firearm = (
                 Firearm.objects.select_for_update()
@@ -736,6 +947,7 @@ def assign_designated_firearms(
                 assigned_by=actor,
                 notes=str(notes or "").strip(),
             )
+            created_any = True
             firearm.assigned_personnel = locked_user
             firearm.save(update_fields=["assigned_personnel", "updated_at"])
             _audit(
@@ -756,6 +968,8 @@ def assign_designated_firearms(
                 request=request,
             )
             result.append(assignment)
+    if created_any:
+        _sync_designation_notification(locked_user, actor=actor)
     return result
 
 
@@ -799,6 +1013,8 @@ def release_assignment(
             note=str(reason or "").strip(),
             request=request,
         )
+        holder = assignment.user
+    _sync_designation_notification(holder, actor=actor)
     return assignment
 
 
@@ -832,6 +1048,17 @@ def _ammunition_scope_for_issue(user, ammo_id) -> Ammunition:
             f"{ammunition.ammunition_id} expired on {ammunition.expiration_date}."
         )
     return ammunition
+
+
+def _issue_block_reason(firearm: Firearm) -> str:
+    """Explain why a firearm cannot be released, or return an empty string."""
+    if firearm.custody_status != Firearm.CUSTODY_STORED:
+        return f"is {firearm.get_custody_status_display().lower()}"
+    if firearm.condition_status != Firearm.CONDITION_SERVICEABLE:
+        return f"is {firearm.get_condition_status_display().lower()}"
+    if not firearm.has_basic_load:
+        return "has no basic ammunition load configured"
+    return ""
 
 
 def issue_firearms(
@@ -871,6 +1098,7 @@ def issue_firearms(
             )
     else:
         _require_unit_in_scope(actor, personnel.unit_id)
+    issue_unit = mission.unit if mission is not None else personnel.unit
     designated = list(
         PersonnelFirearmAssignment.objects.select_related("firearm")
         .filter(user_id=personnel.id, is_active=True)
@@ -878,16 +1106,33 @@ def issue_firearms(
     )
     if not designated:
         raise ArmoryError("This person has no designated firearms.")
-    by_id = {row.firearm.firearm_id: row for row in designated}
-    by_butt = {
-        (row.firearm.firearm_type, row.firearm.butt_number): row
-        for row in designated
+    by_id = {
+        row.firearm.firearm_id.lower(): row for row in designated
     }
+    by_type = {row.assignment_type: row.firearm for row in designated}
+
+    active_issue = ArmoryTransaction.objects.filter(
+        personnel_id=personnel.id,
+        transaction_type=ArmoryTransaction.TYPE_ISSUANCE,
+        status=ArmoryTransaction.STATUS_OPEN,
+    )
+    if mission is not None:
+        active_issue = active_issue.filter(mission=mission)
+    if active_issue.exists():
+        if mission is not None:
+            raise ArmoryError(
+                "This person already has an open issue for this mission. "
+                "Return it first."
+            )
+        raise ArmoryError(
+            "This person already has an open armory issue. Return it first."
+        )
 
     submitted = list(firearms or [])
     if not submitted:
         raise ArmoryError("Present at least one designated firearm for issue.")
-    selected: list[tuple[PersonnelFirearmAssignment, dict]] = []
+    selected: list[tuple[Firearm, dict, bool]] = []
+    selected_types: dict[str, str] = {}
     seen_ids: set[str] = set()
     for item in submitted:
         identifier = str(item.get("firearm_id") or "").strip()
@@ -896,23 +1141,59 @@ def issue_firearms(
             raise ArmoryError(
                 "Every firearm must be verified with BOTH its Firearm ID and Butt Number."
             )
-        assignment = by_id.get(identifier)
-        if assignment is None or by_butt.get(
-            (assignment.firearm.firearm_type, butt)
-        ) is not assignment:
-            raise ArmoryError(
-                f"{identifier} / {butt} does not match one of this person's "
-                "designated firearms."
+        assignment = by_id.get(identifier.lower())
+        if assignment is not None:
+            firearm = assignment.firearm
+        else:
+            firearm = (
+                scoped_firearms(actor)
+                .filter(
+                    firearm_id__iexact=identifier,
+                    assigned_unit_id=issue_unit.id,
+                )
+                .first()
             )
-        if identifier in seen_ids:
+            if firearm is None:
+                raise ArmoryError(
+                    f"{identifier} / {butt} is not a designated firearm or an "
+                    "available replacement in this armory."
+                )
+        if firearm.assigned_unit_id != issue_unit.id:
+            raise ArmoryError(
+                f"{identifier} belongs to another armory unit and cannot be issued here."
+            )
+        if firearm.firearm_type in selected_types:
+            raise ArmoryError(
+                f"Only one {firearm.firearm_type} may be issued in a transaction."
+            )
+        if firearm.firearm_id.lower() in seen_ids:
             raise ArmoryError(f"{identifier} is listed more than once.")
-        seen_ids.add(identifier)
-        selected.append((assignment, item))
-    if len(selected) != len(designated):
+        seen_ids.add(firearm.firearm_id.lower())
+        if normalise_identifier(firearm.butt_number) != butt:
+            raise ArmoryError(
+                f"{identifier} / {butt} does not match the firearm record."
+            )
+        designated_firearm = by_type.get(firearm.firearm_type)
+        if designated_firearm is None:
+            raise ArmoryError(
+                f"This person has no designated {firearm.firearm_type}; "
+                f"{identifier} cannot be issued."
+            )
+        if assignment is None and firearm.assigned_personnel_id is not None:
+            raise ArmoryError(
+                f"{firearm.firearm_id} is designated to another person and "
+                "cannot be used as a replacement."
+            )
+        reason = _issue_block_reason(firearm)
+        if reason:
+            raise ArmoryError(f"{firearm.firearm_id} {reason}.")
+        selected.append((firearm, item, assignment is None))
+        selected_types[firearm.firearm_type] = firearm.firearm_id
+    if set(selected_types) != set(by_type):
         missing = [
             row.firearm.firearm_id
             for row in designated
-            if row.firearm.firearm_id not in seen_ids
+            if row.firearm.firearm_id.lower() not in seen_ids
         ]
         raise ArmoryError(
             "All designated firearms must be accounted for at issue. Missing: "
@@ -967,32 +1248,46 @@ def issue_firearms(
             raise ArmoryError(open_issue_error)
 
         # Lock and re-check every firearm against live state.
-        locked_firearms: dict[str, Firearm] = {}
-        for assignment, item in selected:
-            firearm = (
+        locked: list[tuple[Firearm, dict, bool]] = []
+        for firearm, item, is_replacement in selected:
+            locked_firearm = (
                 Firearm.objects.select_for_update()
                 .select_related("assigned_unit")
-                .get(pk=assignment.firearm_id)
+                .get(pk=firearm.pk)
             )
-            if firearm.assigned_personnel_id != personnel.id:
+            if locked_firearm.assigned_unit_id != issue_unit.id:
                 raise ArmoryError(
-                    f"{firearm.firearm_id} is not currently designated to this person."
+                    f"{locked_firearm.firearm_id} belongs to another armory unit "
+                    "and cannot be issued here."
                 )
-            if firearm.custody_status != Firearm.CUSTODY_STORED:
+            if is_replacement:
+                if locked_firearm.assigned_personnel_id is not None:
+                    raise ArmoryError(
+                        f"{locked_firearm.firearm_id} is designated to another "
+                        "person and cannot be used as a replacement."
+                    )
+            elif locked_firearm.assigned_personnel_id != personnel.id:
                 raise ArmoryError(
-                    f"{firearm.firearm_id} is not stored; it cannot be issued."
+                    f"{locked_firearm.firearm_id} is not currently designated to "
+                    "this person."
                 )
-            if firearm.condition_status != Firearm.CONDITION_SERVICEABLE:
+            reason = _issue_block_reason(locked_firearm)
+            if reason:
+                raise ArmoryError(f"{locked_firearm.firearm_id} {reason}.")
+            if ArmoryTransactionLine.objects.filter(
+                firearm=locked_firearm,
+                transaction__transaction_type=ArmoryTransaction.TYPE_ISSUANCE,
+                transaction__status=ArmoryTransaction.STATUS_OPEN,
+            ).exists():
                 raise ArmoryError(
-                    f"{firearm.firearm_id} is "
-                    f"{firearm.get_condition_status_display().lower()}."
+                    f"{locked_firearm.firearm_id} is already on an open issuance."
                 )
             inspection_status = item.get("inspection_status") or Firearm.CONDITION_SERVICEABLE
             if inspection_status != Firearm.CONDITION_SERVICEABLE:
                 raise ArmoryError(
-                    f"{firearm.firearm_id} did not pass the physical inspection."
+                    f"{locked_firearm.firearm_id} did not pass the physical inspection."
                 )
-            locked_firearms[firearm.firearm_id] = firearm
+            locked.append((locked_firearm, item, is_replacement))
 
         ammo_rows: dict[int, Ammunition] = {}
         for ammo_id, quantity in ammo_quantities.items():
@@ -1050,8 +1345,14 @@ def issue_firearms(
             created_by=actor,
         )
 
-        for assignment, item in selected:
-            firearm = locked_firearms[assignment.firearm.firearm_id]
+        for firearm, item, is_replacement in locked:
+            remarks = str(item.get("inspection_remarks") or "").strip()
+            if is_replacement:
+                replacement_note = (
+                    f"Replacement for designated "
+                    f"{by_type[firearm.firearm_type].firearm_id}, which was unavailable."
+                )
+                remarks = f"{remarks} {replacement_note}".strip()
             ArmoryTransactionLine.objects.create(
                 transaction=transaction,
                 firearm=firearm,
@@ -1063,7 +1364,7 @@ def issue_firearms(
                 model=firearm.model,
                 caliber=firearm.caliber,
                 condition_status=Firearm.CONDITION_SERVICEABLE,
-                inspection_remarks=str(item.get("inspection_remarks") or "").strip(),
+                inspection_remarks=remarks,
             )
             firearm.custody_status = Firearm.CUSTODY_ISSUED
             firearm.date_last_inspected = now.date()
@@ -1075,7 +1376,7 @@ def issue_firearms(
                 inspected_by=actor,
                 inspected_at=now,
                 condition_status=Firearm.CONDITION_SERVICEABLE,
-                remarks=str(item.get("inspection_remarks") or "").strip(),
+                remarks=remarks,
                 transaction=transaction,
             )
             _audit(
@@ -1089,6 +1390,10 @@ def issue_firearms(
                     "firearm_id": firearm.firearm_id,
                     "butt_number": firearm.butt_number,
                     "personnel_id": personnel.id,
+                    "designated_firearm_id": by_type[
+                        firearm.firearm_type
+                    ].firearm_id,
+                    "replacement": is_replacement,
                 },
                 reference=transaction.reference_number,
                 note=mission.mission_number if mission else "No Mission Order linked",

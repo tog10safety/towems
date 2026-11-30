@@ -13,8 +13,10 @@ from toms_armory.models import (
     Mission,
     MissionPersonnel,
     Personnel,
+    Setting,
     SyncQueue,
     Transaction,
+    Unit,
 )
 from toms_armory.security import hash_password, verify_password
 
@@ -57,6 +59,71 @@ def _issue(session, base, *, purpose="Range practice", ammo=10, mission_id=None)
         acknowledged=True,
         acknowledgement_name=base["person_name"],
     )
+
+
+def test_basic_load_allocations_follow_designated_firearms(base_data):
+    with db.session_scope() as session:
+        rifle = session.get(Firearm, base_data["rifle_id"])
+        pistol = session.get(Firearm, base_data["pistol_id"])
+        rifle.basic_load_rounds = 180
+        rifle.basic_load_magazines = 6
+        rifle.basic_load_magazine_label = "Long Mag"
+        rifle_lot = session.get(Ammunition, base_data["ammo_id"])
+        rifle_lot.stock_balance = 500
+        pistol.basic_load_rounds = 42
+        pistol.basic_load_magazines = 4
+        pistol.basic_load_magazine_label = "Mags"
+        _assign(session, base_data)
+        services.register_ammunition(
+            session,
+            actor=_actor(session, base_data),
+            nomenclature="9mm Ball",
+            caliber="9mm",
+            ammunition_type="Ball",
+            lot_number="PISTOL-LOT-1",
+            unit_of_measure="rounds",
+            quantity_received=100,
+            unit_id=base_data["unit_id"],
+        )
+        session.flush()
+        quantities, shortfalls = services.basic_load_allocations(
+            session, base_data["person_id"]
+        )
+        assert shortfalls == []
+        assert sum(quantities.values()) == 222
+        assert services.basic_load_label(rifle) == "180 rds 5.56 · 6 Long Mag"
+        assert services.basic_load_label(pistol) == "42 rds 9mm · 4 Mags"
+
+
+def test_armory_card_qr_resolves_the_designated_person(base_data):
+    with db.session_scope() as session:
+        person = session.get(Personnel, base_data["person_id"])
+        person.armory_card_number = "ARM-2026-000001"
+        session.flush()
+        card_number = services.parse_armory_card_payload(
+            "towems-armory: arm-2026-000001\n"
+        )
+        assert card_number == "ARM-2026-000001"
+        assert services.personnel_by_armory_card(
+            session, "TOWEMS-ARMORY:ARM-2026-000001"
+        ).id == person.id
+        assert services.personnel_by_armory_card(session, "not-a-card") is None
+
+
+def test_local_unit_setting_is_written_once_before_flush(base_data):
+    with db.session_scope() as session:
+        setting = session.get(Setting, "armory_unit_id")
+        assert setting is not None
+        session.delete(setting)
+        session.flush()
+        first = services.local_armory_unit(session)
+        second = services.local_armory_unit(session)
+        assert first is not None and first.id == base_data["unit_id"]
+        assert second is not None and second.id == first.id
+    with db.session_scope() as session:
+        rows = session.query(Setting).filter_by(key="armory_unit_id").all()
+        assert len(rows) == 1
+        assert rows[0].value == str(base_data["unit_id"])
 
 
 def test_firearm_identifier_and_butt_rules(base_data):
@@ -120,6 +187,10 @@ def test_assignment_requires_both_and_preserves_history(base_data):
             caliber="5.56",
             unit_id=base_data["unit_id"],
         )
+        second_rifle.basic_load_rounds = 180
+        second_rifle.basic_load_magazines = 6
+        second_rifle.basic_load_magazine_label = "Long Mag"
+        session.flush()
         _assign(session, base_data, rifle_id=second_rifle.id)
         active = services.active_assignments(session, base_data["person_id"])
         rifle_ids = [row.firearm_id for row in active if row.assignment_type == "rifle"]
@@ -142,6 +213,100 @@ def test_cannot_designate_one_person_without_both(base_data):
                 rifle_firearm_id=base_data["rifle_id"],
                 pistol_firearm_id=None,
             )
+
+
+def test_zero_basic_load_blocks_designation_and_issue(base_data):
+    with db.session_scope() as session:
+        rifle = session.get(Firearm, base_data["rifle_id"])
+        rifle.basic_load_rounds = 0
+        session.flush()
+
+        with pytest.raises(services.ArmoryError, match="basic ammunition load"):
+            _assign(session, base_data)
+
+        rifle.basic_load_rounds = 180
+        session.flush()
+        _assign(session, base_data)
+
+        # Existing designations stay visible, but a zero load blocks release.
+        # The retained magazine metadata must not be presented as a load.
+        rifle.basic_load_rounds = 0
+        session.flush()
+        assert services.basic_load_label(rifle) == "Not configured"
+        person = session.get(Personnel, base_data["person_id"])
+        summary = services.designation_summary(session, person)
+        assert summary["ready"] is False
+        assert any(
+            "basic ammunition load" in blocker.lower()
+            for blocker in summary["blockers"]
+        )
+        assert services.active_assignments(session, person.id)
+
+        with pytest.raises(services.ArmoryError, match="basic ammunition load"):
+            _issue(session, base_data)
+
+
+def test_replacement_firearm_must_be_available_and_unique(base_data):
+    with db.session_scope() as session:
+        admin = _actor(session, base_data)
+        spare = services.register_firearm(
+            session,
+            actor=admin,
+            serial_number="RIFLE-SPARE-002",
+            butt_number="R-8",
+            firearm_type="rifle",
+            manufacturer="Colt",
+            model="M4A1",
+            caliber="5.56",
+            unit_id=base_data["unit_id"],
+        )
+        spare.basic_load_rounds = 10
+        session.flush()
+        _assign(session, base_data)
+        session.get(Firearm, base_data["rifle_id"]).condition_status = "unserviceable"
+        session.flush()
+
+        rifle_line = {
+            "firearm_id": spare.firearm_id,
+            "butt_number": spare.butt_number,
+        }
+        pistol_line = {
+            "firearm_id": base_data["pistol_firearm_id"],
+            "butt_number": base_data["pistol_butt"],
+        }
+        with pytest.raises(services.ArmoryError, match="Only one rifle"):
+            services.issue_firearms(
+                session,
+                actor=admin,
+                personnel_id=base_data["person_id"],
+                mission_id=None,
+                purpose="Replacement test",
+                firearm_lines=[rifle_line, rifle_line, pistol_line],
+                ammunition_lines=[],
+                identity_verified=True,
+                acknowledged=True,
+                acknowledgement_name=base_data["person_name"],
+            )
+
+        transaction = services.issue_firearms(
+            session,
+            actor=admin,
+            personnel_id=base_data["person_id"],
+            mission_id=None,
+            purpose="Replacement test",
+            firearm_lines=[rifle_line, pistol_line],
+            ammunition_lines=[],
+            identity_verified=True,
+            acknowledged=True,
+            acknowledgement_name=base_data["person_name"],
+        )
+        assert {
+            line.firearm_id_snapshot for line in transaction.lines if line.firearm_id
+        } == {spare.firearm_id, base_data["pistol_firearm_id"]}
+        assert spare.custody_status == "issued"
+        designated = session.get(Firearm, base_data["rifle_id"])
+        assert designated.custody_status == "stored"
+        assert designated.condition_status == "unserviceable"
 
 
 def test_duplicate_active_firearm_is_refused(base_data):
@@ -219,6 +384,41 @@ def test_regular_issue_requires_purpose_and_identity(base_data):
         assert lot.quantity_issued == 10
         with pytest.raises(services.ArmoryError, match="open issue"):
             _issue(session, base_data)
+
+
+def test_desktop_transactions_and_registers_are_limited_to_its_unit(base_data):
+    with db.session_scope() as session:
+        other_unit = Unit(name="Other Wing", acronym="OW")
+        session.add(other_unit)
+        session.flush()
+        other_person = services.create_personnel(
+            session,
+            actor=_actor(session, base_data),
+            username="other.unit",
+            rank="Cpl",
+            first_name="Other",
+            middle_name="",
+            last_name="Unit",
+            serial_number="900099",
+            branch="PAF",
+            unit_id=other_unit.id,
+        )
+        assert other_person.id not in {
+            row.id for row in services.personnel_rows(session)
+        }
+        with pytest.raises(services.ArmoryError, match="only for"):
+            services.issue_firearms(
+                session,
+                actor=_actor(session, base_data),
+                personnel_id=other_person.id,
+                mission_id=None,
+                purpose="Cross-unit test",
+                firearm_lines=[],
+                ammunition_lines=[],
+                identity_verified=True,
+                acknowledged=True,
+                acknowledgement_name=other_person.full_name,
+            )
 
 
 def test_mission_issue_does_not_require_purpose_and_uses_roster(base_data):

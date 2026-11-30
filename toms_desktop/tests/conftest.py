@@ -47,6 +47,13 @@ def base_data(database):
             caliber="9mm",
             unit_id=unit.id,
         )
+        rifle.basic_load_rounds = 180
+        rifle.basic_load_magazines = 6
+        rifle.basic_load_magazine_label = "Long Mag"
+        pistol.basic_load_rounds = 45
+        pistol.basic_load_magazines = 3
+        pistol.basic_load_magazine_label = "Pistol Mag"
+        session.flush()
         person = services.create_personnel(
             session,
             actor=admin,

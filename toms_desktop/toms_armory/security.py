@@ -14,7 +14,7 @@ ROLE_SUPERVISOR = "supervisor"
 ROLE_VIEWER = "viewer"
 
 ROLE_LABELS = {
-    ROLE_ADMIN: "System Administrator",
+    ROLE_ADMIN: "Local Administrator",
     ROLE_ARMORER: "Armorer / Logistics NCOIC",
     ROLE_SUPERVISOR: "Armory Supervisor (read-only)",
     ROLE_VIEWER: "Viewer",

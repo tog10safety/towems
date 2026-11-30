@@ -1,24 +1,37 @@
-"""Dark military visual language shared by every desktop screen."""
+"""Air Force blue and light gray visual language shared by every desktop screen."""
 
 from __future__ import annotations
 
 from PySide6.QtGui import QColor, QFont, QPalette
 from PySide6.QtWidgets import QApplication
 
-BG = "#0d120e"
-SURFACE = "#151d16"
-PANEL = "#1b261c"
-PANEL_ALT = "#202d20"
-BORDER = "#344430"
-BORDER_SOFT = "#2a3828"
-TEXT = "#e9eedf"
-MUTED = "#99a78f"
-ACCENT = "#c7a955"
-ACCENT_DARK = "#8f7335"
-GREEN = "#6f9d62"
-RED = "#b45d53"
-AMBER = "#d19a45"
-BLUE = "#6e93a8"
+# Light-gray application surfaces with Air Force blue as the working accent.
+BG = "#E8EDF1"
+SURFACE = "#F7F9FB"
+PANEL = "#FFFFFF"
+PANEL_ALT = "#E2E9EF"
+BORDER = "#B7C5D1"
+BORDER_SOFT = "#D5DFE7"
+TEXT = "#1F2D38"
+MUTED = "#5C6E7B"
+ACCENT = "#5D8AA8"
+ACCENT_DARK = "#35617F"
+GREEN = "#2E7D5B"
+RED = "#B42318"
+AMBER = "#9A6700"
+BLUE = "#4B7D9B"
+
+APPBAR = "#4C7A96"
+APPBAR_DARK = "#3B647F"
+TOOLBAR_TOP = "#F4F7F9"
+TOOLBAR_BOTTOM = "#E4EAEF"
+CONTROL = "#FFFFFF"
+HOVER = "#EBF2F6"
+SELECT = "#DCE8EF"
+SELECTED_ROW = "#D8E6EF"
+WHITE = "#FFFFFF"
+DISABLED_TEXT = "#98A6B2"
+DISABLED_BG = "#F0F3F5"
 
 QSS = f"""
 * {{
@@ -32,13 +45,99 @@ QMainWindow, QDialog, QWidget#AppRoot {{
 QWidget {{
     background: transparent;
 }}
-QFrame#Sidebar {{
-    background: #101710;
-    border-right: 1px solid {BORDER_SOFT};
+QFrame#AppBar {{
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 {APPBAR}, stop:1 {APPBAR_DARK});
+    border-bottom: 1px solid {APPBAR_DARK};
 }}
-QFrame#TopBar {{
-    background: {SURFACE};
-    border-bottom: 1px solid {BORDER_SOFT};
+QFrame#Toolbar {{
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 {TOOLBAR_TOP}, stop:1 {TOOLBAR_BOTTOM});
+    border-bottom: 1px solid {BORDER};
+}}
+QFrame#ToolbarSeparator {{
+    background: {BORDER};
+    border: none;
+}}
+QToolButton#ToolItem {{
+    background: transparent;
+    border: none;
+    border-bottom: 2px solid transparent;
+    border-radius: 0;
+    color: {MUTED};
+    padding: 4px 7px 3px 7px;
+    font-size: 7.6pt;
+    font-weight: 600;
+}}
+QToolButton#ToolItem:hover {{
+    background: rgba(93, 138, 168, 0.10);
+    color: {ACCENT_DARK};
+}}
+QToolButton#ToolItem:checked {{
+    background: rgba(93, 138, 168, 0.17);
+    color: {ACCENT_DARK};
+    border-bottom: 2px solid {ACCENT};
+}}
+QToolButton#MiniTool {{
+    background: {PANEL};
+    border: 1px solid {BORDER};
+    border-radius: 5px;
+    padding: 2px;
+}}
+QToolButton#MiniTool:hover {{
+    border-color: {ACCENT};
+    background: {PANEL_ALT};
+}}
+QLabel#AppBarTitle {{
+    font-size: 12.5pt;
+    font-weight: 700;
+    color: {WHITE};
+    letter-spacing: 0.7px;
+}}
+QLabel#AppBarSubtitle {{
+    color: #F2F7FA;
+    font-size: 6.9pt;
+    letter-spacing: 0.6px;
+}}
+QLabel#AppBarPageName {{
+    font-size: 17pt;
+    font-weight: 700;
+    color: {WHITE};
+    letter-spacing: 0.4px;
+}}
+QLabel#TopUserName {{
+    font-size: 9pt;
+    font-weight: 700;
+    color: {WHITE};
+}}
+QFrame#AppBar QLabel#Muted {{
+    color: #F2F7FA;
+}}
+QFrame#AppBar QPushButton#Ghost {{
+    color: #F1F7FA;
+}}
+QFrame#AppBar QPushButton#Ghost:hover {{
+    background: rgba(255, 255, 255, 0.14);
+    color: {WHITE};
+}}
+QLabel#Avatar {{
+    background: {WHITE};
+    color: {ACCENT_DARK};
+    border: 1px solid #D5E4EC;
+    border-radius: 16px;
+    font-size: 8.6pt;
+    font-weight: 700;
+}}
+QFrame#CameraFrame {{
+    background: #0E171E;
+    border: 1px solid #6F8797;
+    border-radius: 7px;
+}}
+QLabel#CameraPlaceholder {{
+    background: transparent;
+    color: #C7D6E0;
+    font-size: 8pt;
+    letter-spacing: 0.5px;
 }}
 QFrame#Card, QFrame#StatCard, QFrame#Panel {{
     background: {PANEL};
@@ -46,7 +145,7 @@ QFrame#Card, QFrame#StatCard, QFrame#Panel {{
     border-radius: 7px;
 }}
 QFrame#StatCard:hover {{
-    border-color: {ACCENT_DARK};
+    border-color: {ACCENT};
 }}
 QLabel#AppTitle {{
     font-size: 14pt;
@@ -73,9 +172,9 @@ QLabel#SectionTitle {{
     color: {TEXT};
 }}
 QLabel#StatValue {{
-    font-size: 22pt;
+    font-size: 20pt;
     font-weight: 700;
-    color: {ACCENT};
+    color: {ACCENT_DARK};
 }}
 QLabel#StatLabel {{
     color: {MUTED};
@@ -88,35 +187,35 @@ QLabel#Badge {{
     border: 1px solid {BORDER};
     border-radius: 9px;
     padding: 2px 9px;
-    color: {MUTED};
+    color: #485B68;
     font-size: 7.6pt;
 }}
 QLabel#BadgeOk {{
-    background: rgba(111,157,98,0.16);
-    border: 1px solid rgba(111,157,98,0.45);
+    background: #E2F0E9;
+    border: 1px solid #A9CDBB;
     border-radius: 9px;
     padding: 2px 9px;
-    color: #a8d39b;
+    color: #226044;
     font-size: 7.6pt;
 }}
 QLabel#BadgeWarn {{
-    background: rgba(209,154,69,0.15);
-    border: 1px solid rgba(209,154,69,0.45);
+    background: #FBF0DC;
+    border: 1px solid #E2C38D;
     border-radius: 9px;
     padding: 2px 9px;
-    color: #e5bd82;
+    color: #805000;
     font-size: 7.6pt;
 }}
 QLabel#BadgeDanger {{
-    background: rgba(180,93,83,0.15);
-    border: 1px solid rgba(180,93,83,0.5);
+    background: #FBE9E7;
+    border: 1px solid #E0B0AB;
     border-radius: 9px;
     padding: 2px 9px;
-    color: #e9a49d;
+    color: #922018;
     font-size: 7.6pt;
 }}
 QPushButton {{
-    background: {PANEL_ALT};
+    background: {PANEL};
     border: 1px solid {BORDER};
     border-radius: 5px;
     padding: 7px 14px;
@@ -124,34 +223,37 @@ QPushButton {{
     font-weight: 600;
 }}
 QPushButton:hover {{
-    border-color: {ACCENT_DARK};
-    background: #263525;
+    border-color: {ACCENT};
+    background: {HOVER};
 }}
 QPushButton:pressed {{
-    background: #1a2419;
+    background: {SELECT};
 }}
 QPushButton:disabled {{
-    color: #5e6a58;
-    border-color: #293328;
-    background: #161d15;
+    color: {DISABLED_TEXT};
+    border-color: {BORDER_SOFT};
+    background: {DISABLED_BG};
 }}
 QPushButton#Primary {{
-    background: {ACCENT};
-    border: 1px solid {ACCENT};
-    color: #17140b;
+    background: {ACCENT_DARK};
+    border: 1px solid {ACCENT_DARK};
+    color: {WHITE};
     font-weight: 700;
 }}
 QPushButton#Primary:hover {{
-    background: #d6b963;
-    border-color: #d6b963;
+    background: #2C5470;
+    border-color: #2C5470;
+}}
+QPushButton#Primary:pressed {{
+    background: #23465F;
 }}
 QPushButton#Danger {{
     background: transparent;
-    border: 1px solid rgba(180,93,83,0.65);
-    color: #e4a39b;
+    border: 1px solid rgba(180, 35, 24, 0.55);
+    color: {RED};
 }}
 QPushButton#Danger:hover {{
-    background: rgba(180,93,83,0.15);
+    background: #FBE9E7;
 }}
 QPushButton#Ghost {{
     background: transparent;
@@ -164,33 +266,14 @@ QPushButton#Ghost:hover {{
     color: {TEXT};
     background: {PANEL};
 }}
-QPushButton#Nav {{
-    background: transparent;
-    border: none;
-    border-left: 3px solid transparent;
-    border-radius: 0;
-    color: {MUTED};
-    text-align: left;
-    padding: 9px 16px;
-    font-weight: 600;
-}}
-QPushButton#Nav:hover {{
-    color: {TEXT};
-    background: {SURFACE};
-}}
-QPushButton#Nav:checked {{
-    color: {ACCENT};
-    background: {PANEL};
-    border-left: 3px solid {ACCENT};
-}}
 QLineEdit, QTextEdit, QPlainTextEdit, QComboBox, QDateEdit, QDateTimeEdit,
 QSpinBox, QDoubleSpinBox {{
-    background: #111812;
+    background: {CONTROL};
     border: 1px solid {BORDER};
     border-radius: 5px;
     padding: 6px 8px;
     selection-background-color: {ACCENT_DARK};
-    selection-color: white;
+    selection-color: {WHITE};
 }}
 QLineEdit:focus, QTextEdit:focus, QPlainTextEdit:focus, QComboBox:focus,
 QDateEdit:focus, QDateTimeEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus {{
@@ -203,8 +286,8 @@ QComboBox::drop-down {{
 QComboBox QAbstractItemView {{
     background: {PANEL};
     border: 1px solid {BORDER};
-    selection-background-color: {PANEL_ALT};
-    selection-color: {ACCENT};
+    selection-background-color: {SELECT};
+    selection-color: {ACCENT_DARK};
     outline: none;
 }}
 QCheckBox {{
@@ -216,7 +299,7 @@ QCheckBox::indicator {{
     height: 15px;
     border: 1px solid {BORDER};
     border-radius: 3px;
-    background: #111812;
+    background: {CONTROL};
 }}
 QCheckBox::indicator:checked {{
     background: {ACCENT};
@@ -224,20 +307,20 @@ QCheckBox::indicator:checked {{
 }}
 QTableWidget, QTableView {{
     background: {SURFACE};
-    alternate-background-color: #182118;
+    alternate-background-color: #F0F4F7;
     border: 1px solid {BORDER_SOFT};
     border-radius: 6px;
     gridline-color: transparent;
-    selection-background-color: #2b3b27;
+    selection-background-color: {SELECTED_ROW};
     selection-color: {TEXT};
     outline: none;
 }}
 QTableWidget::item, QTableView::item {{
     padding: 6px 7px;
-    border-bottom: 1px solid #202b1f;
+    border-bottom: 1px solid #E7EDF2;
 }}
 QHeaderView::section {{
-    background: #111812;
+    background: #EDF2F5;
     color: {MUTED};
     border: none;
     border-bottom: 1px solid {BORDER};
@@ -248,7 +331,7 @@ QHeaderView::section {{
     letter-spacing: 0.4px;
 }}
 QTableCornerButton::section {{
-    background: #111812;
+    background: #EDF2F5;
     border: none;
 }}
 QScrollBar:vertical {{
@@ -257,7 +340,7 @@ QScrollBar:vertical {{
     margin: 2px;
 }}
 QScrollBar::handle:vertical {{
-    background: #344430;
+    background: #AEBCC8;
     border-radius: 5px;
     min-height: 30px;
 }}
@@ -273,7 +356,7 @@ QScrollBar:horizontal {{
     margin: 2px;
 }}
 QScrollBar::handle:horizontal {{
-    background: #344430;
+    background: #AEBCC8;
     border-radius: 5px;
     min-width: 30px;
 }}
@@ -294,7 +377,7 @@ QTabBar::tab {{
     font-weight: 600;
 }}
 QTabBar::tab:selected {{
-    color: {ACCENT};
+    color: {ACCENT_DARK};
     border-bottom: 2px solid {ACCENT};
 }}
 QTabBar::tab:hover {{
@@ -310,17 +393,17 @@ QMenu::item {{
     border-radius: 4px;
 }}
 QMenu::item:selected {{
-    background: {PANEL_ALT};
-    color: {ACCENT};
+    background: {SELECT};
+    color: {ACCENT_DARK};
 }}
 QToolTip {{
-    background: #0a0f0b;
-    color: {TEXT};
-    border: 1px solid {BORDER};
+    background: {TEXT};
+    color: {WHITE};
+    border: 1px solid {ACCENT_DARK};
     padding: 5px;
 }}
 QProgressBar {{
-    background: #111812;
+    background: #E1E8ED;
     border: 1px solid {BORDER};
     border-radius: 4px;
     text-align: center;
@@ -333,7 +416,7 @@ QProgressBar::chunk {{
 }}
 QSlider::groove:horizontal {{
     height: 4px;
-    background: #2a3828;
+    background: #C9D5DE;
     border-radius: 2px;
 }}
 QSlider::handle:horizontal {{
@@ -369,16 +452,23 @@ def apply_theme(app: QApplication) -> None:
     palette.setColor(QPalette.Window, QColor(BG))
     palette.setColor(QPalette.WindowText, QColor(TEXT))
     palette.setColor(QPalette.Base, QColor(SURFACE))
-    palette.setColor(QPalette.AlternateBase, QColor("#182118"))
-    palette.setColor(QPalette.ToolTipBase, QColor(PANEL))
-    palette.setColor(QPalette.ToolTipText, QColor(TEXT))
+    palette.setColor(QPalette.AlternateBase, QColor("#F0F4F7"))
+    palette.setColor(QPalette.ToolTipBase, QColor(TEXT))
+    palette.setColor(QPalette.ToolTipText, QColor(WHITE))
     palette.setColor(QPalette.Text, QColor(TEXT))
-    palette.setColor(QPalette.Button, QColor(PANEL_ALT))
+    palette.setColor(QPalette.Button, QColor(PANEL))
     palette.setColor(QPalette.ButtonText, QColor(TEXT))
-    palette.setColor(QPalette.BrightText, QColor("#ffffff"))
+    palette.setColor(QPalette.BrightText, QColor(WHITE))
     palette.setColor(QPalette.Highlight, QColor(ACCENT_DARK))
-    palette.setColor(QPalette.HighlightedText, QColor("#ffffff"))
-    palette.setColor(QPalette.Disabled, QPalette.Text, QColor("#5e6a58"))
-    palette.setColor(QPalette.Disabled, QPalette.ButtonText, QColor("#5e6a58"))
+    palette.setColor(QPalette.HighlightedText, QColor(WHITE))
+    palette.setColor(QPalette.PlaceholderText, QColor(MUTED))
+    palette.setColor(QPalette.Light, QColor(WHITE))
+    palette.setColor(QPalette.Midlight, QColor("#EDF2F5"))
+    palette.setColor(QPalette.Mid, QColor(BORDER))
+    palette.setColor(QPalette.Dark, QColor("#9AABB8"))
+    palette.setColor(QPalette.Shadow, QColor("#7C8F9D"))
+    palette.setColor(QPalette.Disabled, QPalette.Base, QColor(DISABLED_BG))
+    palette.setColor(QPalette.Disabled, QPalette.Text, QColor(DISABLED_TEXT))
+    palette.setColor(QPalette.Disabled, QPalette.ButtonText, QColor(DISABLED_TEXT))
     app.setPalette(palette)
     app.setStyleSheet(QSS)

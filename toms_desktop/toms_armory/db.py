@@ -73,6 +73,12 @@ def _ensure_lightweight_columns(target: Engine) -> None:
         "firearm": [
             ("sync_state", "VARCHAR(20) NOT NULL DEFAULT 'pending'"),
             ("synced_at", "DATETIME"),
+            ("basic_load_rounds", "INTEGER NOT NULL DEFAULT 0"),
+            ("basic_load_magazines", "INTEGER NOT NULL DEFAULT 0"),
+            ("basic_load_magazine_label", "VARCHAR(40) NOT NULL DEFAULT ''"),
+        ],
+        "personnel": [
+            ("armory_card_number", "VARCHAR(40)"),
         ],
         "ammunition": [
             ("sync_state", "VARCHAR(20) NOT NULL DEFAULT 'pending'"),
@@ -130,11 +136,19 @@ def get_setting(session: Session, key: str, default: str = "") -> str:
 
 
 def set_setting(session: Session, key: str, value: Any) -> None:
+    value = str(value)
     row = session.get(Setting, key)
-    if row is None:
-        session.add(Setting(key=key, value=str(value)))
-    else:
-        row.value = str(value)
+    if row is not None:
+        row.value = value
+        return
+    # A new setting is not in the identity map until it is flushed. Check
+    # pending inserts so two calls in the same transaction update one row
+    # instead of attempting a duplicate primary-key insert.
+    for pending in session.new:
+        if isinstance(pending, Setting) and pending.key == key:
+            pending.value = value
+            return
+    session.add(Setting(key=key, value=value))
 
 
 def setting_bool(session: Session, key: str, default: bool = False) -> bool:
