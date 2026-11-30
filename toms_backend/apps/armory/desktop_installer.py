@@ -901,7 +901,8 @@ def issue_enrollment_token(user, request=None) -> dict:
         token_row.save(update_fields=["token_hash", "updated_at"])
 
         _audit(
-            action="desktop_installer_enrollment_token_issued",
+            # Keep this within core_audit_log.action's 40 characters.
+            action="desktop_installer_token_issued",
             entity_type="armory_desktop_installation",
             entity_id=installation.pk,
             actor=user,

@@ -25,7 +25,7 @@ from apps.armory.models import (
 from apps.command.models import UnitAppointment
 from apps.core import timeutils
 from apps.core.factories import make_user
-from apps.ops.models import Notification
+from apps.ops.models import AuditLog, Notification
 
 pytestmark = pytest.mark.django_db
 
@@ -310,6 +310,21 @@ def test_only_an_administrator_can_decide(as_user, logistics, admin, installer_f
         format="json",
     )
     assert approved.status_code == 200
+
+
+def test_the_token_issue_audit_fits_the_action_column(
+    as_user, logistics, installer_file
+):
+    """``core_audit_log.action`` is 40 characters; a longer value aborts the
+    transaction on PostgreSQL and loses the token row it was auditing."""
+    officer = as_user(logistics)
+    assert _download(officer).status_code == 200
+    _issue_token(officer)
+
+    action = "desktop_installer_token_issued"
+    assert len(action) <= AuditLog._meta.get_field("action").max_length
+    assert ArmoryAuditLog.objects.filter(action=action).exists()
+    assert AuditLog.objects.filter(action=action).exists()
 
 
 def test_approving_locks_only_the_installation_row(

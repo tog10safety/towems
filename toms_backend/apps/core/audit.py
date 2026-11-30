@@ -15,7 +15,7 @@ import decimal
 import json
 from typing import Any
 
-from django.db import models
+from django.db import models, transaction
 
 
 def _json_safe(value: Any) -> Any:
@@ -73,8 +73,12 @@ def log_action(
         user_agent = request.META.get("HTTP_USER_AGENT", "")[:400]
         correlation_id = getattr(request, "correlation_id", "") or ""
 
+    # The savepoint keeps a rejected audit row (for example a value wider than
+    # its column) from aborting the caller's transaction and silently discarding
+    # the work it just did.
     try:
-        return AuditLog.objects.create(
+        with transaction.atomic():
+            return AuditLog.objects.create(
             actor_id=getattr(actor, "id", None) if actor and getattr(actor, "is_authenticated", False) else None,
             action=action,
             entity_type=entity_type,
