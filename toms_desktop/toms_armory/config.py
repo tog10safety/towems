@@ -13,7 +13,7 @@ import uuid
 from pathlib import Path
 
 APP_NAME = "TOWEMS Armory Management"
-APP_VERSION = "1.0.1"
+APP_VERSION = "1.0.2"
 ORGANISATION = "Tactical Operations Wings"
 
 DEFAULT_API_BASE = "https://mrm-system.online/api"

@@ -1,6 +1,6 @@
 # TOWEMS Armory Desktop — User Manual
 
-Version 1.0.1
+Version 1.0.2
 
 ## 1. What this application does
 
