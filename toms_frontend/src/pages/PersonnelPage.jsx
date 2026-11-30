@@ -87,14 +87,35 @@ export default function PersonnelPage() {
   // both limited to it and its subordinates.
   const [importUnit, setImportUnit] = useState(user?.unit_id ? String(user.unit_id) : "");
 
+  // Admin Officers assign people to their own unit's offices here. The server
+  // exposes the exact unit ids where the appointment is held; the office
+  // registry itself stays with the Administrator.
+  const [assignTarget, setAssignTarget] = useState(null);
+  const [assignForm, setAssignForm] = useState({
+    section_id: "",
+    assignment_type: "primary",
+    notes: "",
+  });
+  const [assignErrors, setAssignErrors] = useState({});
+  const [assignBusy, setAssignBusy] = useState(false);
+
   const path = `/personnel/${qs({ search, authority, page, page_size: PAGE_SIZE })}`;
   const { data, loading, error: loadError, reload } = useApi(path, {
     deps: [search, authority, page],
   });
   const options = useApi("/personnel/options/");
+  const officeChoices = useApi(
+    assignTarget
+      ? `/offices/${qs({ unit: assignTarget.unit_id, is_active: "true", page_size: 200 })}`
+      : null,
+    { deps: [assignTarget?.unit_id] }
+  );
 
   const pickers = options.data ?? {};
   const unitOptions = pickers.units ?? [];
+  const adminOfficerUnits = permissions.admin_officer_unit_ids ?? [];
+  const canAssignFor = (row) =>
+    Boolean(row?.is_active) && adminOfficerUnits.map(String).includes(String(row?.unit_id));
   const rankOptions = [...(pickers.ranks ?? [])];
   if (form.rank && !rankOptions.includes(form.rank)) rankOptions.push(form.rank);
   const branchOptions = [...(pickers.branches ?? ["PAF"])];
@@ -190,6 +211,68 @@ export default function PersonnelPage() {
     }
   }
 
+  function openAssign(row) {
+    // Drop the previous person's unit options before the new unit is fetched.
+    officeChoices.setData(null);
+    setAssignTarget(row);
+    setAssignForm({ section_id: "", assignment_type: "primary", notes: "" });
+    setAssignErrors({});
+    setError("");
+  }
+
+  function closeAssign() {
+    setAssignTarget(null);
+    setAssignForm({ section_id: "", assignment_type: "primary", notes: "" });
+    setAssignErrors({});
+  }
+
+  async function assignOffice(event) {
+    event?.preventDefault();
+    if (!assignTarget) return;
+    if (!assignForm.section_id) {
+      setAssignErrors({ section_id: "Choose an office or section." });
+      return;
+    }
+    setAssignBusy(true);
+    setError("");
+    setAssignErrors({});
+    try {
+      await api.post("/section-assignments/", {
+        user_id: assignTarget.id,
+        section_id: Number(assignForm.section_id),
+        assignment_type: assignForm.assignment_type,
+        notes: assignForm.notes,
+      });
+      setNotice(`Office/section assignment saved for ${assignTarget.full_name}.`);
+      closeAssign();
+      reload();
+    } catch (err) {
+      setAssignErrors(err.fieldErrors || {});
+      setError(err.message);
+    } finally {
+      setAssignBusy(false);
+    }
+  }
+
+  async function endAssignment(entry) {
+    if (!assignTarget) return;
+    if (!window.confirm(`End ${assignTarget.full_name}'s ${entry.assignment_type} assignment to ${entry.name}?`)) {
+      return;
+    }
+    setAssignBusy(true);
+    setError("");
+    try {
+      await api.del(`/section-assignments/${entry.id}/`);
+      setNotice(`Ended ${assignTarget.full_name}'s assignment to ${entry.name}.`);
+      closeAssign();
+      reload();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setAssignBusy(false);
+    }
+  }
+
   async function downloadTemplate() {
     setDownloading(true);
     setError("");
@@ -264,10 +347,10 @@ export default function PersonnelPage() {
         {permissions.can_manage_personnel && (
           <div className="btn-row">
             <Button variant="ghost" onClick={downloadTemplate} disabled={downloading}>
-              {downloading ? "Preparing…" : "Download Excel template"}
+              {downloading ? "Preparing…" : "Download template"}
             </Button>
             <Button variant="ghost" onClick={openImport}>
-              Import from Excel
+              Import
             </Button>
             <Button onClick={openCreate}>Add personnel</Button>
           </div>
@@ -355,29 +438,41 @@ export default function PersonnelPage() {
                 {
                   key: "actions",
                   label: "",
-                  render: (row) =>
-                    permissions.can_manage_personnel ? (
+                  render: (row) => {
+                    const assignable = canAssignFor(row);
+                    if (!permissions.can_manage_personnel && !assignable) return null;
+                    return (
                       <div className="btn-row">
-                        <Button variant="ghost" size="sm" onClick={() => openEdit(row)}>
-                          Edit
-                        </Button>
-                        {row.is_active && (
-                          <Button variant="ghost" size="sm" onClick={() => deactivate(row)}>
-                            Deactivate
+                        {assignable && (
+                          <Button variant="ghost" size="sm" onClick={() => openAssign(row)}>
+                            Assign office/section
                           </Button>
                         )}
-                        <SuperAdminDelete
-                          path={`/personnel/${row.id}/?purge=true`}
-                          label={`Delete ${row.full_name} permanently`}
-                          confirmText={`Delete ${row.full_name} permanently? Only an account with no missions, assessments or audit history can go.`}
-                          onDone={() => {
-                            setNotice(`${row.full_name} deleted permanently.`);
-                            reload();
-                          }}
-                          onError={setError}
-                        />
+                        {permissions.can_manage_personnel && (
+                          <>
+                            <Button variant="ghost" size="sm" onClick={() => openEdit(row)}>
+                              Edit
+                            </Button>
+                            {row.is_active && (
+                              <Button variant="ghost" size="sm" onClick={() => deactivate(row)}>
+                                Deactivate
+                              </Button>
+                            )}
+                            <SuperAdminDelete
+                              path={`/personnel/${row.id}/?purge=true`}
+                              label={`Delete ${row.full_name} permanently`}
+                              confirmText={`Delete ${row.full_name} permanently? Only an account with no missions, assessments or audit history can go.`}
+                              onDone={() => {
+                                setNotice(`${row.full_name} deleted permanently.`);
+                                reload();
+                              }}
+                              onError={setError}
+                            />
+                          </>
+                        )}
                       </div>
-                    ) : null,
+                    );
+                  },
                 },
               ]}
             />
@@ -676,6 +771,104 @@ export default function PersonnelPage() {
         </Modal>
       )}
 
+      {assignTarget && (
+        <Modal
+          title={`Assign office/section — ${assignTarget.full_name}`}
+          onClose={closeAssign}
+          footer={
+            <>
+              <Button variant="ghost" onClick={closeAssign}>
+                Close
+              </Button>
+              <Button
+                onClick={assignOffice}
+                disabled={assignBusy || !assignForm.section_id || !officeChoices.data?.results?.length}
+              >
+                {assignBusy ? "Saving…" : "Assign"}
+              </Button>
+            </>
+          }
+        >
+          <ErrorBanner message={error || officeChoices.error} />
+          <p className="hint">
+            {assignTarget.full_name} · {assignTarget.unit_acronym || "Unit"} · {assignTarget.rank || "No rank"}
+          </p>
+          <div className="alert alert-info">
+            Only this unit's Admin Officer can assign its personnel to an office or section. A
+            primary assignment replaces the person's previous primary assignment; a secondary one
+            is optional and independent.
+          </div>
+
+          {(assignTarget.sections ?? []).length > 0 && (
+            <div className="alert alert-info">
+              <strong>Current assignments</strong>
+              <ul style={{ margin: "8px 0 0", paddingLeft: 18 }}>
+                {(assignTarget.sections ?? []).map((entry) => (
+                  <li key={entry.id} style={{ marginBottom: 6 }}>
+                    {entry.code} — {entry.name}
+                    {entry.assignment_type === "secondary" ? " (secondary)" : ""}{" "}
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      disabled={assignBusy}
+                      onClick={() => endAssignment(entry)}
+                    >
+                      End
+                    </Button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          <form onSubmit={assignOffice}>
+            <Field label="Office / section" required error={assignErrors.section_id}>
+              <Select
+                value={assignForm.section_id}
+                onChange={(event) =>
+                  setAssignForm({ ...assignForm, section_id: event.target.value })
+                }
+                disabled={officeChoices.loading}
+              >
+                <option value="">
+                  {officeChoices.loading ? "Loading offices…" : "Select office or section…"}
+                </option>
+                {(officeChoices.data?.results ?? []).map((office) => (
+                  <option key={office.id} value={String(office.id)}>
+                    {office.code} — {office.name}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+            {!officeChoices.loading && !(officeChoices.data?.results ?? []).length && (
+              <div className="alert alert-warning">
+                This unit has no active offices or sections yet. Ask the Administrator to create
+                them in Office &amp; Sections.
+              </div>
+            )}
+            <Field label="Assignment type" required error={assignErrors.assignment_type}>
+              <Select
+                value={assignForm.assignment_type}
+                onChange={(event) =>
+                  setAssignForm({ ...assignForm, assignment_type: event.target.value })
+                }
+              >
+                <option value="primary">Primary</option>
+                <option value="secondary">Secondary</option>
+              </Select>
+            </Field>
+            <Field label="Notes" error={assignErrors.notes}>
+              <Textarea
+                rows={2}
+                value={assignForm.notes}
+                onChange={(event) => setAssignForm({ ...assignForm, notes: event.target.value })}
+              />
+            </Field>
+          </form>
+        </Modal>
+      )}
+
       {importOpen && (
         <Modal
           title="Import personnel from Excel"
@@ -687,7 +880,7 @@ export default function PersonnelPage() {
               </Button>
               {!importNotice && (
                 <Button onClick={importPersonnel} disabled={importBusy || !importFile || !importUnit}>
-                  {importBusy ? "Importing…" : "Import workbook"}
+                  {importBusy ? "Importing…" : "Import"}
                 </Button>
               )}
             </>

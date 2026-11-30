@@ -503,12 +503,6 @@ export default function ArmoryPage() {
           onOpen={setFirearmDetail}
           onRegister={() => setFirearmForm({ ...EMPTY_FIREARM })}
           onImport={() => setFirearmImportOpen(true)}
-          onTemplate={() =>
-            downloadApiFile(
-              "/armory/firearms/import-template/",
-              "TOWEMS-armory-firearm-import-template.xlsx"
-            ).catch((err) => setError(err.message))
-          }
           onDownload={() =>
             downloadApiFile(
               "/armory/reports/firearms/?export=xlsx",
@@ -888,7 +882,6 @@ function FirearmsTab({
   onOpen,
   onRegister,
   onImport,
-  onTemplate,
   onDownload,
 }) {
   const blockedCount = rows.filter((row) => !basicLoadConfigured(row)).length;
@@ -898,17 +891,12 @@ function FirearmsTab({
       actions={
         <div className="btn-row">
           {canManage && (
-            <>
-              <Button variant="ghost" size="sm" onClick={onTemplate}>
-                Download template
-              </Button>
-              <Button variant="ghost" size="sm" onClick={onImport}>
-                Import from Excel
-              </Button>
-            </>
+            <Button variant="ghost" size="sm" onClick={onImport}>
+              Import
+            </Button>
           )}
           <Button variant="ghost" size="sm" onClick={onDownload}>
-            Export Excel
+            Export
           </Button>
           {canManage && <Button size="sm" onClick={onRegister}>Register firearm</Button>}
         </div>
@@ -1009,7 +997,7 @@ function AmmunitionTab({
       title="Ammunition inventory"
       actions={
         <div className="btn-row">
-          <Button variant="ghost" size="sm" onClick={onDownload}>Export Excel</Button>
+          <Button variant="ghost" size="sm" onClick={onDownload}>Export</Button>
           {canManage && <Button size="sm" onClick={onRegister}>Register lot</Button>}
         </div>
       }
@@ -1326,7 +1314,7 @@ function ReportsTab({ start, setStart, end, setEnd, setError }) {
                 onClick={() => download(report.slug, "xlsx")}
                 disabled={Boolean(busy)}
               >
-                {busy === `${report.slug}-xlsx` ? "Preparing…" : "Excel"}
+                {busy === `${report.slug}-xlsx` ? "Preparing…" : "Export"}
               </Button>
             </div>
           </Card>
@@ -1582,7 +1570,7 @@ function FirearmImportModal({ onClose, onImported }) {
             Cancel
           </Button>
           <Button type="submit" form="firearm-import-form" disabled={busy || !file}>
-            {busy ? "Importing…" : "Import workbook"}
+            {busy ? "Importing…" : "Import"}
           </Button>
         </>
       }
@@ -1603,7 +1591,7 @@ function FirearmImportModal({ onClose, onImported }) {
             onClick={downloadTemplate}
             disabled={downloading}
           >
-            {downloading ? "Preparing…" : "Download Excel template"}
+            {downloading ? "Preparing…" : "Download template"}
           </Button>
         </div>
         <Field label="Excel workbook" required>

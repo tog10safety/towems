@@ -844,6 +844,33 @@ def has_capability(user, capability: str, unit_id=None) -> bool:
     return capability in capabilities_for(user, unit_id)
 
 
+def administered_unit_ids(user) -> set[int]:
+    """Units where the account currently holds an active Admin Officer post.
+
+    An Admin Officer's personnel-assignment authority is deliberately narrow:
+    it is the appointment's own unit, not the subordinate units that personnel
+    records are visible in.
+    """
+    units = {
+        int(row["unit_id"])
+        for row in active_appointments(user)
+        if row.get("role") == ROLE_ADMIN_OFFICER and row.get("unit_id")
+    }
+    units.update(
+        int(row.unit_id)
+        for row in active_acting_appointments(user)
+        if row.acting_role == ROLE_ADMIN_OFFICER and row.unit_id
+    )
+    return units
+
+
+def is_admin_officer_of_unit(user, unit_id) -> bool:
+    """Whether the account is the Admin Officer for exactly this unit."""
+    if unit_id is None:
+        return False
+    return int(unit_id) in administered_unit_ids(user)
+
+
 # ---------------------------------------------------------------------------
 # Role catalogue (authoritative list for the admin interface)
 # ---------------------------------------------------------------------------
@@ -1016,6 +1043,9 @@ def permissions_payload(user) -> dict:
         "role_labels": [ROLE_LABELS.get(role, role) for role in roles],
         "can_review_missions": CAP_REVIEW_MISSIONS in caps,
         "can_manage_sections": CAP_MANAGE_SECTIONS in caps,
+        # Drives the Admin Officer's assignment control on the Personnel page.
+        # It is intentionally per-unit, unlike the broader record scope.
+        "admin_officer_unit_ids": sorted(administered_unit_ids(user)),
         "can_manage_appointments": CAP_MANAGE_APPOINTMENTS in caps,
         "can_manage_acting_authority": CAP_MANAGE_ACTING in caps,
         "can_approve_inventory": CAP_APPROVE_INVENTORY in caps,

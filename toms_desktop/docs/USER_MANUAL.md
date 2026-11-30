@@ -1,6 +1,6 @@
 # TOWEMS Armory Desktop — User Manual
 
-Version 1.0.0
+Version 1.0.1
 
 ## 1. What this application does
 
@@ -178,7 +178,7 @@ in this list after synchronization; the TOWEMS reference is shown when available
 Choose a report, set the date range for assignments/transactions/audit, and use:
 
 - **GENERATE PDF** for a landscape printable report;
-- **EXPORT EXCEL** for an autofiltered workbook.
+- **EXPORT** for an autofiltered workbook.
 
 Reports include firearm identity fields, designation history, transaction
 ledger, ammunition balances and the local audit trail.

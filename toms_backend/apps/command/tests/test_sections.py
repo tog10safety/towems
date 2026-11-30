@@ -22,8 +22,8 @@ def section(db, unit):
     return OfficeSection.objects.create(unit=unit, name="Operations", code="OPS", kind="section")
 
 
-def test_admin_officer_creates_an_office_under_their_unit(as_user, admin_officer, unit):
-    response = as_user(admin_officer).post(
+def test_the_administrator_creates_an_office_under_a_unit(as_user, admin, unit):
+    response = as_user(admin).post(
         "/api/offices/",
         {"unit": unit.id, "name": "Logistics", "code": "LOG", "kind": "office"},
         format="json",
@@ -41,7 +41,9 @@ def test_plain_creator_cannot_create_an_office(as_user, creator, unit):
     assert response.status_code == 403
 
 
-def test_office_in_an_unrelated_unit_is_refused(as_user, admin_officer, other_unit):
+def test_an_admin_officer_cannot_create_an_office_in_another_unit(
+    as_user, admin_officer, other_unit
+):
     response = as_user(admin_officer).post(
         "/api/offices/",
         {"unit": other_unit.id, "name": "Foreign", "code": "FRN", "kind": "office"},
@@ -50,14 +52,29 @@ def test_office_in_an_unrelated_unit_is_refused(as_user, admin_officer, other_un
     assert response.status_code == 403
 
 
-def test_duplicate_code_in_the_same_unit_is_refused(as_user, admin_officer, unit, section):
-    response = as_user(admin_officer).post(
+def test_duplicate_code_in_the_same_unit_is_refused(as_user, admin, unit, section):
+    response = as_user(admin).post(
         "/api/offices/",
         {"unit": unit.id, "name": "Another", "code": "OPS", "kind": "office"},
         format="json",
     )
     assert response.status_code == 400
     assert "unique" in response.json()["detail"]
+
+
+def test_the_administrator_cannot_assign_personnel_to_an_office(
+    as_user, admin, unit, section
+):
+    """The registry is the Administrator's; assignment belongs to the unit post."""
+    person = make_user(unit=unit)
+
+    response = as_user(admin).post(
+        "/api/section-assignments/",
+        {"user_id": person.id, "section_id": section.id, "assignment_type": "primary"},
+        format="json",
+    )
+
+    assert response.status_code == 403
 
 
 def test_primary_assignment_and_replacement_preserve_history(
@@ -151,6 +168,33 @@ def test_section_from_another_unit_is_refused(as_user, admin_officer, unit):
     assert response.status_code == 403
 
 
+def test_an_admin_officer_cannot_assign_in_a_subordinate_unit(
+    as_user, admin_officer, unit
+):
+    subordinate = make_unit(name="Alpha Flight", acronym="ALPHA")
+    subordinate.parent = unit
+    subordinate.save(update_fields=["parent"])
+    person = make_user(unit=subordinate)
+    section = OfficeSection.objects.create(
+        unit=subordinate, name="Plans", code="PLN", kind="section"
+    )
+
+    response = as_user(admin_officer).post(
+        "/api/section-assignments/",
+        {"user_id": person.id, "section_id": section.id, "assignment_type": "primary"},
+        format="json",
+    )
+
+    assert response.status_code == 403
+
+
+def test_permissions_payload_names_the_admin_officers_unit(
+    as_user, admin_officer, unit
+):
+    body = as_user(admin_officer).get("/api/auth/me/").json()
+    assert body["permissions"]["admin_officer_unit_ids"] == [unit.id]
+
+
 def test_filters_by_unit_and_assignment_type(as_user, admin_officer, unit, section):
     person = make_user(unit=unit)
     client = as_user(admin_officer)
@@ -196,25 +240,25 @@ def test_the_admin_officer_cannot_delete_an_assigned_office(
     assert SectionAssignment.objects.filter(section_id=section.id).exists()
 
 
-def test_a_catalogue_office_cannot_be_added_twice(as_user, admin_officer, unit):
+def test_a_catalogue_office_cannot_be_added_twice(as_user, admin, unit):
     payload = {"unit": unit.id, "catalogue_code": "A2"}
 
-    first = as_user(admin_officer).post("/api/offices/", payload, format="json")
+    first = as_user(admin).post("/api/offices/", payload, format="json")
     assert first.status_code == 201, first.content
 
-    second = as_user(admin_officer).post("/api/offices/", payload, format="json")
+    second = as_user(admin).post("/api/offices/", payload, format="json")
     assert second.status_code == 400, second.content
     # Keyed to the picker so the interface can show it beside the field.
     assert "catalogue_code" in second.json()["errors"]
     assert OfficeSection.objects.filter(unit=unit, code="A2").count() == 1
 
 
-def test_a_deactivated_catalogue_office_points_at_reactivation(as_user, admin_officer, unit):
+def test_a_deactivated_catalogue_office_points_at_reactivation(as_user, admin, unit):
     OfficeSection.objects.create(
         unit=unit, name="Intelligence", code="A2", kind="office", is_active=False
     )
 
-    response = as_user(admin_officer).post(
+    response = as_user(admin).post(
         "/api/offices/", {"unit": unit.id, "catalogue_code": "A2"}, format="json"
     )
 

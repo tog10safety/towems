@@ -271,8 +271,8 @@ export default function HazardRegistryPage() {
               <a
                 className="btn btn-ghost btn-md btn-icon"
                 href={exportHref}
-                title="Export the registry as a workbook"
-                aria-label="Export the registry as a workbook"
+                title="Export"
+                aria-label="Export"
               >
                 <Icon name="download" size={18} />
               </a>
@@ -287,7 +287,7 @@ export default function HazardRegistryPage() {
               <IconButton
                 name="upload"
                 size="md"
-                label="Import a workbook"
+                label="Import"
                 onClick={() => setImporting(true)}
               />
               <IconButton
@@ -903,7 +903,7 @@ function HazardImport({ onClose, onImported }) {
             Cancel
           </Button>
           <Button type="submit" form="hazard-import-form" disabled={busy || !file}>
-            {busy ? "Importing…" : "Import workbook"}
+            {busy ? "Importing…" : "Import"}
           </Button>
         </div>
       }

@@ -1114,21 +1114,18 @@ def test_basic_load_flows_into_designation_and_armory_card(
     qr_boxes = [image["bbox"] for image in front.get_image_info()]
     assert any(box[2] - box[0] >= 55 for box in qr_boxes)  # 20.7 mm at 72 dpi
 
-    # The back carries the firearm particulars, the PAF barcode block and the
-    # signature line. The holder has not acknowledged yet, so the signature
-    # area is explicitly pending.
+    # The back carries the firearm particulars and the signature line. The
+    # holder has not acknowledged yet, so the signature area is explicitly
+    # pending and no authenticity barcode is issued.
     back_text = back.get_text()
     assert rifle.serial_number in back_text
     assert pistol.serial_number in back_text
     assert "BASIC LOAD" in back_text
-    assert "PHILIPPINE" in back_text
-    assert "AIR FORCE" in back_text
+    assert "PHILIPPINE" not in back_text
+    assert "AIR FORCE" not in back_text
     assert "PENDING ACKNOWLEDGEMENT" in back_text
     assert "Signature of Borrower" in back_text
-    # The PAF barcode block is to the left of the borrower signature line.
-    barcode_brand = back.search_for("PHILIPPINE")[0]
-    signature_label = back.search_for("Signature of Borrower")[0]
-    assert barcode_brand.x0 < signature_label.x0
+    assert back.search_for("PHILIPPINE") == []
 
     # The person can print their own card, but an unrelated account cannot.
     assert as_user(soldier).get(
@@ -1216,16 +1213,27 @@ def test_designation_acknowledgement_notifies_holder_and_signs_card(
 
     front_images = front.get_image_info()
     assert len(front_images) >= 3  # header seal, QR and profile picture
-    assert any(
-        24 <= image["bbox"][2] - image["bbox"][0] <= 27
+    profile_photo = next(
+        image
         for image in front_images
+        if 24 <= image["bbox"][2] - image["bbox"][0] <= 27
     )
+    # The ARM ID starts below the profile-photo frame instead of being
+    # overprinted by the portrait.
+    identity = PersonnelArmoryIdentity.objects.get(user=soldier)
+    arm_id_bbox = front.search_for(identity.card_number)[0]
+    assert arm_id_bbox.y0 >= profile_photo["bbox"][3]
+
     back_text = back.get_text()
     assert "PHILIPPINE" in back_text
     assert "AIR FORCE" in back_text
     assert "PENDING ACKNOWLEDGEMENT" not in back_text
     assert "Signature of Borrower" in back_text
     assert len(back.get_image_info()) >= 2  # barcode seal and the signature
+    # The barcode block ends before the borrower signature line begins.
+    barcode_brand = back.search_for("PHILIPPINE")[0]
+    signature_label = back.search_for("Signature of Borrower")[0]
+    assert barcode_brand.x1 < signature_label.x0
 
 
 def test_designation_acknowledgement_requires_a_profile_signature(

@@ -8,7 +8,7 @@ from django.http import FileResponse, Http404
 from rest_framework import mixins, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import PermissionDenied, ValidationError
-from rest_framework.permissions import IsAuthenticated
+from rest_framework.permissions import SAFE_METHODS, IsAuthenticated
 from rest_framework.response import Response
 
 from apps.accounts.models import User
@@ -24,6 +24,7 @@ from apps.command.models import (
     UnitAppointment,
     VehiclePosition,
 )
+from apps.core import roles as role_rules
 from apps.core.audit import log_action, snapshot
 from apps.core.permissions import (
     IsAdministrator,
@@ -54,6 +55,20 @@ def require_unit(request, unit_id) -> None:
         raise ValidationError({"unit_id": "A unit is required."})
     if int(unit_id) not in scoped_units(request):
         raise PermissionDenied("That unit is outside your authorised scope.")
+
+
+def require_section_assignment_authority(request, unit_id) -> None:
+    """Only the unit's Admin Officer may assign personnel.
+
+    The Admin Officer appointment is unit-specific. Broader record visibility in
+    subordinate units does not carry assignment authority with it, and the
+    system Administrator manages the office registry rather than assignments.
+    """
+    if not role_rules.is_admin_officer_of_unit(request.user, unit_id):
+        raise PermissionDenied(
+            "Only this unit's Admin Officer may assign personnel to an "
+            "office or section."
+        )
 
 
 def instruction_unit_ids(user) -> set[int]:
@@ -225,18 +240,23 @@ class ActingAppointmentViewSet(
 class OfficeSectionViewSet(viewsets.ModelViewSet):
     """Offices and sections.
 
-    Reading is open to every authenticated account (personnel pickers and the
-    mission form need the list); creating, changing, deleting and re-seeding
-    require ``manage_sections``, which only the Administrator and the Admin
-    Officer posts hold. Scope is always the caller's authorised units.
+    Reading is open to every authenticated account that can view resources
+    (personnel pickers and the mission form need the list). The registry itself
+    is Administrator-only: creating, changing, deleting and re-seeding are
+    refused for every other role. Scope is always the caller's authorised units.
     """
 
-    permission_classes = [IsAuthenticated, CanViewResources, CanManageSections]
+    permission_classes = [IsAuthenticated, CanViewResources]
     serializer_class = serializers.OfficeSectionSerializer
     filterset_fields = ["unit", "kind", "is_active", "parent", "is_custom", "code"]
     search_fields = ["name", "code"]
     ordering_fields = ["unit_id", "name", "kind"]
     ordering = ["unit_id", "kind", "name"]
+
+    def get_permissions(self):
+        if self.request.method in SAFE_METHODS:
+            return [IsAuthenticated(), CanViewResources()]
+        return [IsAuthenticated(), IsAdministrator()]
 
     def get_queryset(self):
         ids = scoped_units(self.request)
@@ -440,6 +460,7 @@ class SectionAssignmentViewSet(
         if section is None:
             raise ValidationError({"section_id": "Unknown office/section."})
         require_unit(request, section.unit_id)
+        require_section_assignment_authority(request, section.unit_id)
 
         person = _resolve_user(data["user_id"])
         if person.unit_id not in scoped_units(request):
@@ -471,6 +492,7 @@ class SectionAssignmentViewSet(
 
     def destroy(self, request, pk=None):
         assignment = self.get_object()
+        require_section_assignment_authority(request, assignment.section.unit_id)
         try:
             services.end_section_assignment(assignment, actor=request.user)
         except services.CommandError as exc:

@@ -69,7 +69,7 @@ class ReportsPage(BasePage):
         )
         pdf = button("GENERATE PDF", primary=True)
         pdf.clicked.connect(self._pdf)
-        excel = button("EXPORT EXCEL")
+        excel = button("EXPORT")
         excel.clicked.connect(self._excel)
         header.add_action(pdf)
         header.add_action(excel)

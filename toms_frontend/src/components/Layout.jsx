@@ -11,75 +11,71 @@ import { Badge, Button } from "./ui.jsx";
 
 const NAV_GROUPS = [
   {
-    label: "Operations",
+    label: "OPERATIONS",
     items: [
       { to: "/", label: "Dashboard", end: true, icon: "dashboard" },
-      // Ground and air operations are separate registers with their own pages.
-      // Planning itself stays the New mission form, which the server gates on
-      // ``manage_missions``.
       {
         to: "/missions/ground",
-        label: "Ground Missions",
+        label: "Ground Mission",
         icon: "missions",
         permission: "can_view_missions",
       },
       {
         to: "/missions/air",
-        label: "Air Missions",
+        label: "Air Mission",
         icon: "missions",
         permission: "can_view_missions",
       },
-      { to: "/risk", label: "Risk Management", icon: "risk" },
-      // The hazard library is the Safety Officer's to maintain; command,
-      // operations posts, Creators and Evaluators read it, and every other
-      // account gets no menu entry and no API access.
-      {
-        to: "/hazards",
-        label: "Hazard Registry",
-        icon: "shield",
-        permission: "can_view_hazards",
-      },
-      // Anyone can be tagged for post-mission feedback, so the page is open; the
-      // Safety Officer's audit queue is a tab inside it.
-      { to: "/feedback", label: "Post-Mission Feedback", icon: "feedback" },
-      {
-        to: "/safety-audit",
-        label: "Safety Audit",
-        icon: "audit",
-        permission: "can_view_safety_audit",
-      },
-      // The Operations Center keeps its working picture here; the server
-      // enforces the same capability on every write.
+    ],
+  },
+  {
+    label: "GIS",
+    items: [
       {
         to: "/operational-mapping",
         label: "Operational Mapping",
         icon: "map",
         permission: "maintain_aor",
       },
-      // Administrators manage AOR coverage here; command, operations and safety
-      // posts get the map-only viewer. The server decides the flag.
       { to: "/aor", label: "AOR / GIS", icon: "map", permission: "can_view_aor" },
     ],
   },
   {
-    label: "Resources",
+    label: "SAFETY",
     items: [
-      // The whole group is staff/command work; the Creator account receives
-      // instructions instead and keeps none of these registers.
+      { to: "/risk", label: "Mission Risk Management", icon: "risk" },
+      {
+        to: "/hazards",
+        label: "Hazard Registry",
+        icon: "shield",
+        permission: "can_view_hazards",
+      },
+      { to: "/feedback", label: "Safety Feedback", icon: "feedback" },
+      {
+        to: "/safety-audit",
+        label: "Safety Audit",
+        icon: "audit",
+        permission: "can_view_safety_audit",
+      },
+    ],
+  },
+  {
+    label: "MANAGEMENT",
+    items: [
+      { to: "/units", label: "Units", icon: "units", capability: "system_config" },
       {
         to: "/personnel",
         label: "Personnel",
         icon: "personnel",
         capability: "view_resources",
       },
-      // Unit management is Administrator-only; the server refuses writes from
-      // every other role, and this flag keeps the item off their menu.
-      { to: "/units", label: "Units", icon: "units", capability: "system_config" },
+      // The office registry is Administrator-only; Admin Officers assign people
+      // to their unit's offices from the Personnel page instead.
       {
         to: "/offices",
-        label: "Offices & Sections",
+        label: "Office & Sections",
         icon: "offices",
-        capability: "view_resources",
+        capability: "system_config",
       },
       {
         to: "/inventory",
@@ -87,13 +83,10 @@ const NAV_GROUPS = [
         icon: "inventory",
         capability: "view_resources",
       },
-      // Firearms and ammunition live in their own controlled register, not in
-      // the general store. Every account can open it to read its own
-      // designation; the page and the API hide the unit register from anyone
-      // without the armory capabilities.
+      { to: "/pol", label: "POL", icon: "fuel", capability: "view_resources" },
       {
         to: "/armory",
-        label: "Armory Management",
+        label: "Armory",
         icon: "armory",
         capability: "view_own_armory",
       },
@@ -112,10 +105,10 @@ const NAV_GROUPS = [
     ],
   },
   {
-    label: "Command",
+    label: "COMMAND",
     items: [
-      { to: "/instructions", label: "Instructions", icon: "instructions" },
-      { to: "/reports", label: "Reports", icon: "reports" },
+      { to: "/instructions", label: "Instruction", icon: "instructions" },
+      { to: "/reports", label: "Report", icon: "reports" },
       { to: "/audit", label: "Audit Trail", icon: "audit", permission: "view_audit_log" },
       { to: "/admin/users", label: "User Management", icon: "users", permission: "manage_users" },
       {
@@ -126,7 +119,7 @@ const NAV_GROUPS = [
       },
       {
         to: "/admin/unit-changes",
-        label: "Unit Change Requests",
+        label: "Unit Change Request",
         icon: "users",
         permission: "manage_users",
       },

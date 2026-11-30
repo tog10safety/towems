@@ -12,8 +12,6 @@ import {
   Loading,
   Modal,
   Select,
-  Table,
-  Tabs,
 } from "../components/ui.jsx";
 import { useApi } from "../hooks/useApi.js";
 
@@ -27,7 +25,6 @@ const EMPTY_OFFICE = {
   function: "general",
   description: "",
 };
-const EMPTY_ASSIGN = { user_id: "", section_id: "", assignment_type: "primary", notes: "" };
 
 const OTHER_CODE = "OTHER";
 
@@ -37,33 +34,27 @@ const OTHER_CODE = "OTHER";
  * The standard staff offices (A1-A10, Safety Office) come from the backend
  * catalogue and are seeded per unit; "Specify - Other Office/Section" reveals a
  * required free-text name and is stored as a custom entry. Only the
- * Administrator and the Admin Officer may add, change or delete anything - the
- * list itself is readable so personnel and mission forms can use it. Deleting
- * an office removes the personnel assignments made to it; the audit trail keeps
- * the record of both.
+ * Administrator may open this registry page and add, change or delete anything;
+ * the list itself stays readable so personnel and mission forms can use it.
+ * Deleting an office removes the personnel assignments made to it; the audit
+ * trail keeps the record of both. Unit Admin Officers assign personnel from the
+ * Personnel page instead.
  */
 export default function OfficeSectionsPage() {
   const { permissions } = useAuth();
-  const canManage = Boolean(permissions.can_manage_sections);
+  const canManage = Boolean(permissions.is_admin);
 
   const [unitFilter, setUnitFilter] = useState("");
-  // Primary and secondary are the only two classifications, so the filter is a
-  // two-option switch rather than a list that also offers an "all" state.
-  const [typeFilter, setTypeFilter] = useState("primary");
   const [officeOpen, setOfficeOpen] = useState(false);
-  const [assignOpen, setAssignOpen] = useState(false);
   const [editing, setEditing] = useState(null);
   const [officeForm, setOfficeForm] = useState(EMPTY_OFFICE);
-  const [assignForm, setAssignForm] = useState(EMPTY_ASSIGN);
-  const [personSearch, setPersonSearch] = useState("");
   const [errors, setErrors] = useState({});
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
 
-  // ``scope=mine`` returns the caller's own unit plus its authorised
-  // subordinates (every active unit for the Administrator). An Admin Officer
-  // is never shown the organisation-wide reference list they cannot manage.
+  // The Administrator sees every active unit in this picker; the page is not
+  // reachable by unit appointments.
   const units = useApi("/units/?scope=mine&is_active=true&page_size=200");
   const catalogue = useApi("/offices/catalogue/");
   // Nothing is fetched until a unit is chosen: the page manages one unit's
@@ -72,21 +63,6 @@ export default function OfficeSectionsPage() {
     unitFilter ? `/offices/${qs({ unit: unitFilter, page_size: 200 })}` : null,
     { deps: [unitFilter] }
   );
-  const assignments = useApi(
-    unitFilter
-      ? `/section-assignments/${qs({
-          unit: unitFilter,
-          assignment_type: typeFilter,
-          page_size: 200,
-        })}`
-      : null,
-    { deps: [unitFilter, typeFilter] }
-  );
-  const personnel = useApi(
-    `/personnel/${qs({ is_active: true, page_size: 50, search: personSearch })}`,
-    { deps: [personSearch] }
-  );
-  const allOffices = useApi("/offices/?is_active=true&page_size=200");
 
   const catalogueRows = catalogue.data?.catalogue ?? [];
   const isSpecify = officeForm.catalogue_code === OTHER_CODE;
@@ -105,7 +81,6 @@ export default function OfficeSectionsPage() {
 
   function refreshAll() {
     offices.reload();
-    assignments.reload();
   }
 
   function openCreate() {
@@ -183,7 +158,6 @@ export default function OfficeSectionsPage() {
       setOfficeForm(EMPTY_OFFICE);
       setEditing(null);
       refreshAll();
-      allOffices.reload();
     } catch (err) {
       setErrors(err.fieldErrors || {});
       setError(err.message);
@@ -208,7 +182,6 @@ export default function OfficeSectionsPage() {
           "Existing entries were left untouched."
       );
       refreshAll();
-      allOffices.reload();
     } catch (err) {
       setError(err.message);
     } finally {
@@ -234,7 +207,6 @@ export default function OfficeSectionsPage() {
           `assignment(s) removed; ${result.created} standard entries created.`
       );
       refreshAll();
-      allOffices.reload();
     } catch (err) {
       setError(err.message);
     } finally {
@@ -254,33 +226,8 @@ export default function OfficeSectionsPage() {
       await api.del(`/offices/${office.id}/`);
       setNotice("Office/section deleted.");
       refreshAll();
-      allOffices.reload();
     } catch (err) {
       setError(err.message);
-    }
-  }
-
-  async function assign(event) {
-    event.preventDefault();
-    setBusy(true);
-    setError("");
-    setErrors({});
-    try {
-      await api.post("/section-assignments/", {
-        user_id: Number(assignForm.user_id),
-        section_id: Number(assignForm.section_id),
-        assignment_type: assignForm.assignment_type,
-        notes: assignForm.notes,
-      });
-      setAssignOpen(false);
-      setAssignForm(EMPTY_ASSIGN);
-      setNotice("Section assignment saved. The previous assignment was ended, not deleted.");
-      refreshAll();
-    } catch (err) {
-      setErrors(err.fieldErrors || {});
-      setError(err.message);
-    } finally {
-      setBusy(false);
     }
   }
 
@@ -295,33 +242,14 @@ export default function OfficeSectionsPage() {
     }
   }
 
-  async function endAssignment(row) {
-    if (!window.confirm(`End ${row.username}'s ${row.assignment_type} assignment to ${row.section_code}?`))
-      return;
-    setError("");
-    try {
-      await api.del(`/section-assignments/${row.id}/`);
-      setNotice("Assignment ended. History retained.");
-      refreshAll();
-    } catch (err) {
-      setError(err.message);
-    }
-  }
-
-  const selectedPerson = (personnel.data?.results ?? []).find(
-    (person) => String(person.id) === String(assignForm.user_id)
-  );
-  const sectionsForUnit = (allOffices.data?.results ?? []).filter(
-    (office) => office.is_active && (!selectedPerson || office.unit === selectedPerson.unit_id)
-  );
-
   return (
     <>
       <div className="page-head">
         <div>
           <h1>Offices & Sections</h1>
           <p>
-            Organise personnel under their unit with one primary and an optional secondary section.
+            Manage the standard offices and sections each unit uses. Unit Admin Officers assign
+            personnel from the Personnel page.
           </p>
         </div>
         {canManage && (
@@ -337,20 +265,17 @@ export default function OfficeSectionsPage() {
             <Button variant="ghost" onClick={openCreate} disabled={!unitFilter}>
               New office/section
             </Button>
-            <Button onClick={() => setAssignOpen(true)} disabled={!unitFilter}>
-              Assign personnel
-            </Button>
           </div>
         )}
       </div>
 
-      <ErrorBanner message={offices.error || assignments.error || error} onRetry={refreshAll} />
+      <ErrorBanner message={offices.error || error} onRetry={refreshAll} />
       {notice && <div className="alert alert-success">{notice}</div>}
       {!canManage && (
         <div className="alert alert-warning">
           <span>
-            You can view the structure. Adding, editing, deleting and assigning require the Admin
-            Officer post or the Administrator.
+            You can view the structure. Only the Administrator may add, edit or delete offices and
+            sections.
           </span>
         </div>
       )}
@@ -359,11 +284,7 @@ export default function OfficeSectionsPage() {
         <Field
           label="Unit"
           required
-          hint={
-            permissions.is_admin
-              ? "Select a unit from the units available to you. As Administrator every active unit is available, but the structure is managed one unit at a time."
-              : "Select a unit from the units available to you — your own unit and its subordinate units."
-          }
+          hint="Select a unit from the units available to you. As Administrator every active unit is available, but the structure is managed one unit at a time."
         >
           <Select
             value={unitFilter}
@@ -430,69 +351,6 @@ export default function OfficeSectionsPage() {
               </div>
             ))}
           </div>
-        )}
-      </Card>
-
-      <Card
-        title="Personnel assignments"
-        actions={
-          <Tabs
-            tabs={[
-              { value: "primary", label: "Primary" },
-              { value: "secondary", label: "Secondary" },
-            ]}
-            active={typeFilter}
-            onChange={setTypeFilter}
-          />
-        }
-      >
-        {!unitFilter ? (
-          <EmptyState message="Select a unit above to see its personnel assignments." />
-        ) : assignments.loading && !assignments.data ? (
-          <Loading />
-        ) : (
-          <Table
-            rows={assignments.data?.results ?? []}
-            empty="No section assignments match the filters."
-            columns={[
-              { key: "username", label: "Username" },
-              { key: "user_name", label: "Name" },
-              {
-                key: "section_code",
-                label: "Section",
-                render: (row) => `${row.section_code} — ${row.section_name}`,
-              },
-              { key: "unit_acronym", label: "Unit" },
-              {
-                key: "assignment_type",
-                label: "Type",
-                render: (row) => (
-                  <Badge tone={row.assignment_type === "primary" ? "info" : "muted"}>
-                    {row.assignment_type}
-                  </Badge>
-                ),
-              },
-              {
-                key: "is_active",
-                label: "Status",
-                render: (row) => (
-                  <Badge tone={row.is_active ? "success" : "muted"}>
-                    {row.is_active ? "Active" : "Ended"}
-                  </Badge>
-                ),
-              },
-              {
-                key: "actions",
-                label: "",
-                render: (row) =>
-                  canManage && row.is_active ? (
-                    <Button size="sm" variant="ghost" onClick={() => endAssignment(row)}>
-                      End
-                    </Button>
-                  ) : null,
-              },
-            ]}
-          />
         )}
       </Card>
 
@@ -635,98 +493,6 @@ export default function OfficeSectionsPage() {
                   onChange={(event) =>
                     setOfficeForm({ ...officeForm, description: event.target.value })
                   }
-                />
-              </Field>
-            </div>
-          </form>
-        </Modal>
-      )}
-
-      {assignOpen && (
-        <Modal
-          title="Assign personnel to a section"
-          onClose={() => setAssignOpen(false)}
-          footer={
-            <>
-              <Button variant="ghost" onClick={() => setAssignOpen(false)}>
-                Cancel
-              </Button>
-              <Button onClick={assign} disabled={busy}>
-                {busy ? "Saving…" : "Save assignment"}
-              </Button>
-            </>
-          }
-        >
-          <ErrorBanner message={error} />
-          <form onSubmit={assign}>
-            <Field label="Find person" hint="Search by username, name or serial number.">
-              <Input
-                value={personSearch}
-                onChange={(event) => {
-                  setPersonSearch(event.target.value);
-                  setAssignForm((current) => ({ ...current, user_id: "" }));
-                }}
-                placeholder="Type to search personnel…"
-              />
-            </Field>
-            <div className="form-grid">
-              <Field label="Person" required error={errors.user_id}>
-                <Select
-                  value={assignForm.user_id}
-                  onChange={(event) =>
-                    setAssignForm({ ...assignForm, user_id: event.target.value })
-                  }
-                  required
-                >
-                  <option value="">Select person…</option>
-                  {(personnel.data?.results ?? []).map((person) => (
-                    <option key={person.id} value={person.id}>
-                      {person.username} — {person.full_name} ({person.unit_acronym || "no unit"})
-                    </option>
-                  ))}
-                </Select>
-              </Field>
-              <Field
-                label="Office / section"
-                required
-                error={errors.section_id}
-                hint="Only sections in the person's own unit are valid."
-              >
-                <Select
-                  value={assignForm.section_id}
-                  onChange={(event) =>
-                    setAssignForm({ ...assignForm, section_id: event.target.value })
-                  }
-                  required
-                >
-                  <option value="">Select section…</option>
-                  {sectionsForUnit.map((office) => (
-                    <option key={office.id} value={office.id}>
-                      {office.code} — {office.name} ({office.unit_acronym})
-                    </option>
-                  ))}
-                </Select>
-              </Field>
-              <Field
-                label="Assignment type"
-                required
-                hint="One primary and one optional secondary per person."
-              >
-                <Tabs
-                  tabs={[
-                    { value: "primary", label: "Primary" },
-                    { value: "secondary", label: "Secondary" },
-                  ]}
-                  active={assignForm.assignment_type}
-                  onChange={(value) =>
-                    setAssignForm({ ...assignForm, assignment_type: value })
-                  }
-                />
-              </Field>
-              <Field label="Notes">
-                <Input
-                  value={assignForm.notes}
-                  onChange={(event) => setAssignForm({ ...assignForm, notes: event.target.value })}
                 />
               </Field>
             </div>

@@ -34,6 +34,7 @@ const OperationalMappingPage = lazy(() =>
   import("./pages/OperationalMappingPage.jsx")
 );
 const PersonnelPage = lazy(() => import("./pages/PersonnelPage.jsx"));
+const PolPage = lazy(() => import("./pages/PolPage.jsx"));
 const ProfilePage = lazy(() => import("./pages/ProfilePage.jsx"));
 const ReportsPage = lazy(() => import("./pages/ReportsPage.jsx"));
 const ResetPasswordPage = lazy(() => import("./pages/ResetPasswordPage.jsx"));
@@ -124,6 +125,14 @@ export default function App() {
             </ProtectedRoute>
           }
         />
+        <Route
+          path="pol"
+          element={
+            <ProtectedRoute resourcesOnly>
+              <PolPage />
+            </ProtectedRoute>
+          }
+        />
         {/* The armory is its own controlled register. Everyone may see their own
             designation; the server refuses the wider register without the
             view_armory capability. */}
@@ -168,7 +177,7 @@ export default function App() {
         <Route
           path="offices"
           element={
-            <ProtectedRoute resourcesOnly>
+            <ProtectedRoute adminOnly>
               <OfficeSectionsPage />
             </ProtectedRoute>
           }

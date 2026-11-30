@@ -7,10 +7,10 @@ a large QR code is at the lower left, and the Armory ID and each designated
 firearm's butt number occupy the right column.
 
 The back carries the issued-firearm table, the acknowledgement terms, the
-signature line, and a PAF-branded Code 128 block to the left of that line. The
-barcode is based on the designation/signing date and the holder's service
-number; it is printed on every card, while the signature itself appears only
-after the holder has acknowledged the designation.
+signature line, and a PAF-branded Code 128 block immediately to the left of
+that line. The barcode is based on the acknowledgement date and the holder's
+service number; it appears only after every active designation has been
+acknowledged and signed, never while acknowledgement is pending.
 
 Both pages are exactly 85.60 x 53.98 mm (CR80), landscape. The supplied design
 is 243.0 x 153.5 pt; it is scaled by less than 0.3 percent onto the exact CR80
@@ -493,15 +493,19 @@ def _draw_front(
 
     _draw_qr(pdf, identity)
 
+    # Keep the ARM ID below the profile-photo frame. At its old baseline the
+    # number ran under the photo, making both the number and the portrait hard
+    # to read after printing.
+    arm_id_top = 64.4
     pdf.setFillColor(GREY)
     pdf.setFont(FONT_REGULAR, 9.0)
-    pdf.drawString(86.15, _from_top(59.23), "ARM ID:")
+    pdf.drawString(86.15, _from_top(arm_id_top), "ARM ID:")
     pdf.setFillColor(INK)
     _draw_fitted(
         pdf,
         identity.card_number,
         121.2,
-        _from_top(59.23),
+        _from_top(arm_id_top),
         FONT_REGULAR,
         9.0,
         5.8,
@@ -510,7 +514,7 @@ def _draw_front(
 
     pdf.setStrokeColor(NAVY)
     pdf.setLineWidth(0.5)
-    pdf.line(86.15, _from_top(65.58), 232.98, _from_top(65.58))
+    pdf.line(86.15, _from_top(67.55), 232.98, _from_top(67.55))
 
     by_type = {row.assignment_type: row.firearm for row in assignments}
     pdf.setFillColor(NAVY)
@@ -619,13 +623,15 @@ def _draw_authenticity_barcode(
     pdf: canvas.Canvas,
     value: str,
     brand: Path | None,
-    x: float = 9.1,
+    x: float = 54.0,
     bottom: float = 8.5,
 ) -> None:
     """Draw the PAF seal, unit label, purple Code 128 bars and value.
 
     This mirrors the mission-order authenticity block, reduced to the card's
-    lower-left signature area.
+    signature area. It sits immediately before the signature line rather than
+    at the far-left edge, and its compact 54-point width gives the bars a
+    cleaner, thinner print at CR80 size.
     """
     _draw_logo(pdf, brand, x, bottom + 19.5, 7.5, 7.5)
     pdf.setFillColor(BARCODE_TEXT)
@@ -636,8 +642,8 @@ def _draw_authenticity_barcode(
         drawing = createBarcodeDrawing(
             "Code128",
             value=value,
-            width=67.1,
-            height=8.0,
+            width=54.0,
+            height=6.0,
             quiet=False,
             humanReadable=False,
         )
@@ -655,7 +661,7 @@ def _draw_authenticity_barcode(
         FONT_REGULAR,
         4.5,
         3.5,
-        67.1,
+        54.0,
     )
 
 
@@ -703,16 +709,12 @@ def _draw_back(
         baseline -= 5.9
 
     signed, latest, signature_path = _signature_state(assignments)
-    acknowledged_at = latest.acknowledged_at if latest is not None else None
-    if acknowledged_at is None:
-        date_value = min(row.assigned_at for row in assignments)
-    else:
-        date_value = acknowledged_at
-    _draw_authenticity_barcode(
-        pdf,
-        _barcode_value(user, identity, date_value),
-        _branding_path(),
-    )
+    if signed and latest is not None:
+        _draw_authenticity_barcode(
+            pdf,
+            _barcode_value(user, identity, latest.acknowledged_at),
+            _branding_path(),
+        )
 
     pdf.setStrokeColor(black)
     pdf.setLineWidth(0.4)

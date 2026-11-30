@@ -356,7 +356,7 @@ ARMORY_DESKTOP_INSTALLER_PATH = (
     if _installer_path
     else PROJECT_ROOT / "toms_desktop" / "dist" / "TOWEMS-Armory-Setup.exe"
 )
-ARMORY_DESKTOP_INSTALLER_VERSION = env("ARMORY_DESKTOP_INSTALLER_VERSION", "1.0.0")
+ARMORY_DESKTOP_INSTALLER_VERSION = env("ARMORY_DESKTOP_INSTALLER_VERSION", "1.0.1")
 # The one-time activation token is signed with this key. Set a dedicated
 # value in deployment so rotating SECRET_KEY does not invalidate tokens that
 # are already sitting in a Logistics Officer's hands. Empty falls back to

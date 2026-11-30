@@ -81,6 +81,14 @@ const PATHS = {
       <path d="m3 8.5 9 5.5 9-5.5M12 14v7" />
     </>
   ),
+  // POL: a drum and dispenser nozzle.
+  fuel: (
+    <>
+      <path d="M5 21V5a2 2 0 0 1 2-2h5a2 2 0 0 1 2 2v16" />
+      <path d="M3 21h13M8 7h3M8 11h3" />
+      <path d="M14 9h3l3 3v5a2 2 0 0 1-4 0v-3h-2" />
+    </>
+  ),
   // Armory: two secured rifles over the store they are kept in.
   armory: (
     <>

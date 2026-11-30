@@ -177,7 +177,7 @@ def test_an_unknown_catalogue_code_is_rejected(as_user, admin, unit):
 # ---------------------------------------------------------------------------
 
 
-def test_the_admin_officer_may_manage_offices(as_user, unit):
+def test_the_admin_officer_cannot_manage_the_office_registry(as_user, unit):
     from apps.command.models import UnitAppointment
 
     officer = make_user(unit=unit, authority="Creator")
@@ -188,7 +188,7 @@ def test_the_admin_officer_may_manage_offices(as_user, unit):
         {"unit": unit.id, "catalogue_code": "A8"},
         format="json",
     )
-    assert response.status_code == 201, response.content
+    assert response.status_code == 403
 
 
 def test_a_resource_viewer_can_read_but_not_change_offices(as_user, safety, unit):
@@ -220,7 +220,9 @@ def test_a_commander_cannot_manage_offices(as_user, unit):
     assert response.status_code == 403
 
 
-def test_offices_of_another_unit_are_not_manageable(as_user, admin, unit, other_unit):
+def test_an_admin_officer_cannot_create_an_office_for_another_unit(
+    as_user, admin, unit, other_unit
+):
     from apps.command.models import UnitAppointment
 
     outsider = make_user(unit=other_unit, authority="Creator")

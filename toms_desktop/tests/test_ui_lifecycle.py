@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 from openpyxl import load_workbook
 from PySide6.QtCore import QCoreApplication, QDate, QEvent
+from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import QApplication, QDialog, QFrame, QLabel
 
 from toms_armory import config, db, services
@@ -202,6 +203,7 @@ def test_main_window_uses_toolbar_and_dashboard_camera(qt_app, base_data):
         window._show_page("firearms")
         assert window.page_name.text() == "Firearm inventory"
     finally:
+        window._close_confirmed = True
         window.close()
 
 
@@ -246,6 +248,42 @@ def test_user_management_is_read_only_for_non_administrators(qt_app, base_data):
     try:
         assert "users" in window.nav_buttons
     finally:
+        window._close_confirmed = True
+        window.close()
+
+
+def test_main_window_asks_before_closing(qt_app, base_data, monkeypatch):
+    from toms_armory.ui import main_window
+    from toms_armory.ui.main_window import MainWindow
+
+    with db.session_scope() as session:
+        admin = session.get(LocalUser, base_data["admin_id"])
+
+    class _ClosePrompt:
+        Yes = 1
+        No = 0
+        answers = [0, 1]
+        messages: list[str] = []
+
+        @classmethod
+        def question(cls, *_args, **_kwargs):
+            cls.messages.append(str(_args[2]) if len(_args) > 2 else "")
+            return cls.answers.pop(0)
+
+    window = MainWindow(admin)
+    monkeypatch.setattr(main_window, "QMessageBox", _ClosePrompt)
+    try:
+        declined = QCloseEvent()
+        window.closeEvent(declined)
+        assert declined.isAccepted() is False
+        assert _ClosePrompt.messages
+        assert "terminate" in _ClosePrompt.messages[0].lower()
+
+        accepted = QCloseEvent()
+        window.closeEvent(accepted)
+        assert accepted.isAccepted() is True
+    finally:
+        window._close_confirmed = True
         window.close()
 
 

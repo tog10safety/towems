@@ -46,10 +46,10 @@ const CLASS_LABEL = Object.fromEntries(CLASSES.map((entry) => [entry.value, entr
 /**
  * The sections the register is split into, in the order a store is walked.
  *
- * A tab is the shelf an officer works in, not a raw category: POL is the fuel
- * store and the general shelves are grouped by class. ``kinds`` is therefore a
- * list, and the register asks the server for all of them at once. Firearms and
- * ammunition have their own register under Armory Management.
+ * A tab is the shelf an officer works in, not a raw category: the general
+ * shelves are grouped by class. ``kinds`` is therefore a list, and the register
+ * asks the server for all of them at once. Firearms and ammunition have their
+ * own register under Armory Management; POL has its own left-navigation page.
  */
 /**
  * The grades the two graded POL categories are stocked in: POL-01 Aviation Fuel
@@ -89,7 +89,6 @@ const GENERAL_STOCK_KINDS = [
   "materiel",
   "equipment",
   "age",
-  "fuel",
   "communications",
   "other",
 ];
@@ -102,13 +101,11 @@ const TABS = [
   // Firearms and ammunition are no longer stock shelves: they are maintained
   // in the dedicated Armory Management register.
   { value: "communications", label: "Communications", kinds: ["communications"] },
-  {
-    value: "fuel",
-    label: "POL (Petroleum, Oil & Lubricants)",
-    kinds: ["fuel"],
-  },
   { value: "other", label: "Other assets", kinds: ["other"] },
 ];
+
+// POL is a separate left-navigation page, not a tab inside the general store.
+const POL_TAB = { value: "fuel", label: "POL Management", kinds: ["fuel"] };
 
 const CONDITIONS = [
   { value: "serviceable", label: "Serviceable" },
@@ -172,7 +169,7 @@ const EMPTY_FUEL = {
   notes: "",
 };
 
-export default function InventoryPage() {
+export default function InventoryPage({ polOnly = false } = {}) {
   const { user, permissions } = useAuth();
   const canManage = Boolean(permissions.can_manage_inventory);
   // Only the System Administrator maintains the category catalogue; everyone
@@ -180,7 +177,7 @@ export default function InventoryPage() {
   const isAdmin = Boolean(permissions.is_admin);
 
   const [search, setSearch] = useState("");
-  const [assetClass, setAssetClass] = useState("");
+  const [assetClass, setAssetClass] = useState(polOnly ? "fuel" : "");
   const [category, setCategory] = useState("");
   const [serviceability, setServiceability] = useState("");
   const [page, setPage] = useState(1);
@@ -209,12 +206,14 @@ export default function InventoryPage() {
 
   // The tab is the shelf; its kinds are what the register and export filter
   // by. No kinds means the tab is the whole store.
-  const activeTab = TABS.find((entry) => entry.value === assetClass) ?? TABS[0];
+  const activeTab = polOnly
+    ? POL_TAB
+    : TABS.find((entry) => entry.value === assetClass) ?? TABS[0];
   const activeKinds = activeTab.kinds;
-  // POL is its own screen: the fuel panel replaces the generic register there,
-  // because the same fuel rows in two tables would only invite double counting.
-  const showFuel = assetClass === "" || assetClass === "fuel";
-  const showRegister = assetClass !== "fuel";
+  // POL is its own page and panel. The general inventory page no longer shows
+  // fuel rows, so the same stock cannot be counted in two places.
+  const showFuel = polOnly;
+  const showRegister = !polOnly;
 
   const path = `/inventory/items/${qs({
     search,
@@ -308,8 +307,10 @@ export default function InventoryPage() {
 
   /** A tab's figure is the sum of its kinds. */
   function tabCount(entry) {
-    if (!entry.kinds.length) return totals.items ?? 0;
-    return entry.kinds.reduce((total, kind) => total + (classCounts[kind]?.items || 0), 0);
+    return entry.kinds.reduce(
+      (total, kind) => total + (classCounts[kind]?.items || 0),
+      0
+    );
   }
 
   /** Reload the table and the header figures together. */
@@ -497,11 +498,11 @@ export default function InventoryPage() {
     <>
       <div className="page-head">
         <div>
-          <h1>Inventory &amp; Logistics</h1>
+          <h1>{polOnly ? "POL Management" : "Inventory & Logistics"}</h1>
           <p>
-            Materiel, equipment, aerospace ground equipment and POL, with their condition and
-            full transaction ledger. Firearms and ammunition are maintained separately in
-            Armory Management; air and mobility assets have their own Resource pages.
+            {polOnly
+              ? "Petroleum, oil and lubricants stock, with its drum and bulk stores, condition, transfers and full transaction ledger."
+              : "Materiel, equipment and aerospace ground equipment, with their condition and full transaction ledger. Firearms, ammunition and POL are maintained separately; air and mobility assets have their own Resource pages."}
           </p>
         </div>
         {isAdmin && (
@@ -513,22 +514,24 @@ export default function InventoryPage() {
         )}
       </div>
 
-      <div className="inv-tabs">
-        <Tabs
-          tabs={TABS.map((entry) => ({
-            value: entry.value,
-            label: tabCount(entry)
-              ? `${entry.label} · ${tabCount(entry)}`
-              : entry.label,
-          }))}
-          active={assetClass}
-          onChange={(value) => {
-            setAssetClass(value);
-            setCategory("");
-            resetPage();
-          }}
-        />
-      </div>
+      {!polOnly && (
+        <div className="inv-tabs">
+          <Tabs
+            tabs={TABS.map((entry) => ({
+              value: entry.value,
+              label: tabCount(entry)
+                ? `${entry.label} · ${tabCount(entry)}`
+                : entry.label,
+            }))}
+            active={assetClass}
+            onChange={(value) => {
+              setAssetClass(value);
+              setCategory("");
+              resetPage();
+            }}
+          />
+        </div>
+      )}
 
       <ErrorBanner message={loadError || error} onRetry={reload} />
       {notice && <div className="alert alert-success">{notice}</div>}
@@ -608,7 +611,7 @@ export default function InventoryPage() {
 
       {showFuel && (
       <Card
-        title="POL stock"
+        title="POL Management"
         actions={
           canManage ? (
             <>
@@ -786,7 +789,7 @@ export default function InventoryPage() {
       </Card>
       )}
 
-      {assetClass === "" && (
+      {!polOnly && assetClass === "" && (
       <div className="grid grid-2">
         <Card title="By asset class">
           <div className="breakdown">
@@ -1752,7 +1755,7 @@ function InventoryImport({ kinds, onClose, onImported }) {
             Cancel
           </Button>
           <Button type="submit" form="inventory-import-form" disabled={busy || !file}>
-            {busy ? "Importing…" : "Import workbook"}
+            {busy ? "Importing…" : "Import"}
           </Button>
         </>
       }

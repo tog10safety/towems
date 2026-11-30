@@ -78,6 +78,7 @@ class MainWindow(QMainWindow):
         self.last_activity = datetime.now()
         self.sync_worker: SyncWorker | None = None
         self.manual_sync = False
+        self._close_confirmed = False
         self.setWindowTitle(f"{config.APP_NAME} · {config.APP_VERSION}")
         logo = config.resource_path("logo.png")
         if logo.exists():
@@ -467,6 +468,18 @@ class MainWindow(QMainWindow):
             )
             event.ignore()
             return
+        if not self._close_confirmed:
+            answer = QMessageBox.question(
+                self,
+                "Close application",
+                f"Are you sure you want to terminate and close {config.APP_NAME}?",
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.No,
+            )
+            if answer != QMessageBox.Yes:
+                event.ignore()
+                return
+            self._close_confirmed = True
         dashboard = self.pages.get("dashboard")
         if dashboard is not None:
             dashboard.camera.stop()
