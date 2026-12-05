@@ -420,7 +420,7 @@ MESSAGING_ONLINE_MINUTES = int(env("TOMS_MESSAGING_ONLINE_MINUTES", "5"))
 # With no keys the API reports push as disabled and messaging works as before.
 VAPID_PUBLIC_KEY = env("VAPID_PUBLIC_KEY", "")
 VAPID_PRIVATE_KEY = env("VAPID_PRIVATE_KEY", "")
-VAPID_SUBJECT = env("VAPID_SUBJECT", "mailto:no-reply@mrm-system.online")
+VAPID_SUBJECT = env("VAPID_SUBJECT", "mailto:no-reply@project-towems.online")
 #: How long a push service may retain an undelivered alert (seconds).
 MESSAGING_PUSH_TTL = int(env("TOMS_MESSAGING_PUSH_TTL", "86400"))
 #: Browser push endpoints the server will POST to. Browsers hand these out

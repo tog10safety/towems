@@ -4,13 +4,58 @@
 > (droplet `146.190.94.234`). Sections 1 and 1.1 record the layout that now runs there; the
 > remaining steps are the operating procedure for later releases.
 >
+> **Domain move, 2026-12-05.** The `mrm-system.online` registration lapsed and now resolves
+> to hosts outside this deployment, so the site serves `project-towems.online` instead. The
+> droplet is unchanged (`146.190.94.234`); the nginx site, TLS certificate, Django hosts and
+> CSRF/CORS origins, desktop and Android defaults all point at the new name, and a desktop
+> installation that cached the lapsed address follows the new one automatically.
+>
 > **Live release: `bdd780d`** (production checkout, 2026-11-30). The desktop activation
-> dialog defaults to the production API `https://mrm-system.online/api` and asks only for
+> dialog defaults to the production API `https://project-towems.online/api` and asks only for
 > the one-time token, the desktop app/installer are version 1.0.2, an Administrator
 > approving a desktop-installer re-download no longer fails on the PostgreSQL row lock,
 > and the enrollment-token audit no longer aborts the transaction that stores the token.
 > The SPA is unchanged from `7c0408d`: `assets/index-Cx3oMkHo.js`, and the hosted
 > `TOWEMS-1.2.apk` remains the `c834f2e` build. See section 1.1.
+
+### Domain cutover to `project-towems.online`
+
+The old name is gone: `mrm-system.online` lapsed and now resolves to `104.219.250.37` and
+`203.161.32.252`, which are not this droplet, so nothing may be served or dialled on it.
+The host, the application checkout, the database and the service are unchanged; only the
+name in front of them moved.
+
+```bash
+# 1. At the registrar: A records for the apex and www → 146.190.94.234 (no proxy)
+#    Confirm before touching nginx — certificate issuance fails otherwise:
+for h in project-towems.online www.project-towems.online; do
+  getent hosts "$h" || echo "$h does not resolve yet"
+done
+
+# 2. Issue the certificate for both names
+certbot certonly --nginx -d project-towems.online -d www.project-towems.online
+
+# 3. .env — keep the IP so the droplet can still be reached directly
+sudo sed -i \
+  -e 's|^DJANGO_ALLOWED_HOSTS=.*|DJANGO_ALLOWED_HOSTS=project-towems.online,www.project-towems.online,146.190.94.234,127.0.0.1|' \
+  -e 's|^DJANGO_CSRF_TRUSTED_ORIGINS=.*|DJANGO_CSRF_TRUSTED_ORIGINS=https://project-towems.online,https://www.project-towems.online|' \
+  -e 's|^DJANGO_CORS_ALLOWED_ORIGINS=.*|DJANGO_CORS_ALLOWED_ORIGINS=https://project-towems.online,https://www.project-towems.online|' \
+  -e 's|^VAPID_SUBJECT=.*|VAPID_SUBJECT=mailto:no-reply@project-towems.online|' \
+  /var/www/towems/.env && sudo systemctl restart towems.service
+
+# 4. Install the committed nginx site only after the certificate exists
+sudo cp /var/www/towems/deploy/nginx/project-towems.online.conf /etc/nginx/sites-enabled/mrm
+sudo nginx -t && sudo systemctl reload nginx
+
+# 5. Verify on the new origin
+curl -fsSI https://project-towems.online/ | head -1
+curl -fsS https://project-towems.online/ | grep -o 'assets/index-[A-Za-z0-9_-]*\.js'
+curl -s -o /dev/null -w '%{http_code}\n' https://project-towems.online/api/messaging/conversations/
+```
+
+`certbot.timer` already renews any certificate under `/etc/letsencrypt/renewal`, so the new
+one renews like the old one did. Keep the old certificate in place until the new name is
+verified; it costs nothing and is the rollback if issuance has to be retried.
 
 ---
 
@@ -28,16 +73,16 @@
 
 | Piece | Value |
 | --- | --- |
-| Host | Ubuntu 22.04, `mrm-system.online`, 957 MB RAM |
+| Host | Ubuntu 22.04, `project-towems.online`, 957 MB RAM |
 | Database | **Self-managed PostgreSQL 14.24 on the same droplet** (not a managed cluster), database `mrm_system`; Django connects as **`towems`** (database/schema/table owner, `CREATEDB` for the restore drill, **not** superuser), Flask still uses `postgres` |
 | Application directory | `/var/www/towems` — git clone of this repository, checked out at the release SHA, **owned `root:root` (0755)** |
 | Python | system `python3.10` with `/var/www/towems/venv` |
 | Node | **not installed** — build the SPA elsewhere and upload `dist/` |
-| Live release | `bdd780d` (production checkout, 2026-11-30) — desktop activation defaults to `https://mrm-system.online/api`, the first-run dialog accepts only the one-time token, the desktop app/installer are 1.0.2, the advertised installer version default is 1.0.2, the desktop-installer re-download decision locks only the installation row so PostgreSQL accepts it, and audit inserts run in their own savepoint so a rejected row can no longer discard the caller's transaction (the 41-character token-issue action was shortened to fit `core_audit_log.action`). SPA unchanged from `7c0408d` (armory card portrait/barcode corrections, POL navigation and terminology, Administrator-only office registry with unit Admin Officer assignment from Personnel, revised command navigation, desktop close confirmation); SPA is `assets/index-Cx3oMkHo.js`. Previous live checkouts were `9fe7db5` (re-download lock fix), `9075c65` (installer 1.0.2 activation build) and `21ab83e`; earlier application checkout `73a85bd`. |
+| Live release | `bdd780d` (production checkout, 2026-11-30) — desktop activation defaults to `https://project-towems.online/api`, the first-run dialog accepts only the one-time token, the desktop app/installer are 1.0.2, the advertised installer version default is 1.0.2, the desktop-installer re-download decision locks only the installation row so PostgreSQL accepts it, and audit inserts run in their own savepoint so a rejected row can no longer discard the caller's transaction (the 41-character token-issue action was shortened to fit `core_audit_log.action`). SPA unchanged from `7c0408d` (armory card portrait/barcode corrections, POL navigation and terminology, Administrator-only office registry with unit Admin Officer assignment from Personnel, revised command navigation, desktop close confirmation); SPA is `assets/index-Cx3oMkHo.js`. Previous live checkouts were `9fe7db5` (re-download lock fix), `9075c65` (installer 1.0.2 activation build) and `21ab83e`; earlier application checkout `73a85bd`. |
 | SPA / APK release | 2026-11-30 — SPA bundle `assets/index-Cx3oMkHo.js` unchanged in `/var/www/towems/toms_frontend/dist`; desktop installer `/var/www/towems/toms_desktop/dist/TOWEMS-Armory-Setup.exe` re-hosted **2026-11-30 11:38:57 UTC**, version `1.0.2`, 95,628,861 bytes, SHA-256 `edb2cc1f942c1ef29c1067f862065a422bf22ffa2884a945e135109c641abe81`; installer rollback copies `/var/backups/towems/TOWEMS-Armory-Setup.exe.9cc6e81a` (version `1.0.1`, hosted 2026-11-30 07:40:54 UTC, 95,630,325 bytes, SHA-256 `9cc6e81a80898d6ab038e8c374cdfe86fe9304f57878f5f0f76e096bca50add8`) and `/var/backups/towems/TOWEMS-Armory-Setup.exe.c19c3af3` (version `1.0.0`, 95,629,657 bytes, SHA-256 `c19c3af3d28c746b7d1c2b61aac1dd6fded78aabb5faa067af0827f6a3f55e84`); hosted `/TOWEMS-1.2.apk` remains the `c834f2e` build (6,056,067 bytes; SHA-256 `312db980625caf41653f4e26185b63d966aa0371a7791989fa6c4272f52d0027`); SPA rollback copy `dist.prev-7c0408d`. `.env` before the version change: `/var/backups/towems/env.before-installer-1.0.2.20261130T113813Z`. |
 | Previous release | `8f25289` — a shared Messages thread now authorizes a participant's avatar across units for the avatar endpoint only; the personnel directory and its unit scope are unchanged. Messages identities use rank + surname (e.g. `COL SANTOS`) and profile pictures in the inbox, thread header, member roster and both sides of the bubbles, falling back to initials when a picture is absent or out of scope (and retrying when another conversation opens); notification titles use the short name too. The mobile Messages pane fills the phone viewport below the measured chrome (49px topbar + content padding: `100dvh - 81px`, `100dvh - 73px` under 560px), removing the blank strip under the conversation without overflowing; a short landscape viewport shrinks rather than scrolling. Conversations have a long-press (or right-click) menu: mark unread, pin, mute, select, archive and delete, with an Archived view and bulk archive/mute/delete in selection mode. The state is per person on `ConversationMember`; muted threads send no alerts (including the Messages page's own browser alert), and a new message restores a deleted thread. The unused dashboard `notifications` counts (which included message notices) are gone; the system inbox summary is the only notification counter. Messages opens a conversation on its newest message, including from a notification deep link or when the same thread is re-opened after scrolling up, instead of leaving it below the fold at the oldest message. The server's notification list and summary exclude private message notices by default; a caller must pass `include_messages=true` to see them, so a new screen cannot mix them into the system inbox. The pulse still carries messages for phones, and the bell and Notifications page ask for the exclusion explicitly. The Notifications inbox also keeps messages out of its counters and Mark all read action. Settings has a Signed-in devices panel: it lists the live sessions, marks the current one, and ends another device (revoking that session and its alert token). Every account is held to one live session at a time unless its base role is named in `TOMS_SINGLE_DEVICE_EXEMPT_ROLES` (empty by default); a second sign-in names the device already holding it and offers to end that session. Messages sits beside Online with its own unread badge, and the bell excludes message notices (`exclude_category=message`). Phone push is still the only banner source on an install with a push token (requires `FCM_PROJECT_ID`/`FCM_CREDENTIALS_FILE`, §5.4). Rollback bundle kept as `dist.prev-0b7b512`. Record each release here. |
 | Service | `towems.service` → gunicorn, `toms.wsgi:application`, 2 workers, `127.0.0.1:8001`, `EnvironmentFile=/var/www/towems/.env`, **`WorkingDirectory=/var/www/towems/toms_backend`** |
-| Web server | nginx site `mrm`: TLS via `/etc/letsencrypt/live/mrm-system.online`, SPA root + `try_files`, `/api/` → `8001`, `/static/ /uploads/ /signatures/ /approved_pdfs/` aliased to `/var/www/mrm/*` (the app's `PROJECT_ROOT` symlinks point there, so legacy evidence files stay reachable) |
+| Web server | nginx site `mrm`: TLS via `/etc/letsencrypt/live/project-towems.online`, SPA root + `try_files`, `/api/` → `8001`, `/static/ /uploads/ /signatures/ /approved_pdfs/` aliased to `/var/www/mrm/*` (the app's `PROJECT_ROOT` symlinks point there, so legacy evidence files stay reachable) |
 | Secrets | `/var/www/towems/.env` (0600, `www-data`); backup job environment in `/etc/towems/backup.env` (0600) with `GNUPGHOME=/var/lib/towems/gnupg`; role password copies in `/etc/towems/towems_db_password` (0640 `root:www-data`) and `/etc/towems/postgres_password` (0600 root, operator only) |
 | Backups | `/var/backups/towems` (0600, `www-data`), passphrase `/etc/towems/backup.passphrase`; timers `towems-backup`, `towems-restore-test`, `towems-backup-health` installed with `/srv/toms` rewritten to `/var/www/towems` and `User=towems` to `www-data` |
 | Smoke account | `toms.smoke` (Administrator, profile + Authenticator complete); password only in `/etc/towems/smoke.credentials` (0600) |
@@ -495,7 +540,7 @@ ss -ltnp | grep 8001       # two gunicorn workers on 127.0.0.1:8001
 ```bash
 # 7. Upload the SPA — build it on the workstation, there is no Node on the droplet
 rsync -a --delete toms_frontend/dist/ \
-  root@mrm-system.online:/var/www/towems/toms_frontend/dist.new/
+  root@project-towems.online:/var/www/towems/toms_frontend/dist.new/
 ```
 
 Then on the droplet, swap it into place atomically and keep the previous build as the rollback
@@ -508,10 +553,10 @@ mv /var/www/towems/toms_frontend/dist.new /var/www/towems/toms_frontend/dist
 
 ```bash
 # 8. Smoke — the served bundle, the service worker, and the signed-out API gate
-curl -fsS https://mrm-system.online/ | grep -o 'assets/index-[A-Za-z0-9_-]*\.js'
-curl -fsSI https://mrm-system.online/sw.js | grep -i content-type   # application/javascript
+curl -fsS https://project-towems.online/ | grep -o 'assets/index-[A-Za-z0-9_-]*\.js'
+curl -fsSI https://project-towems.online/sw.js | grep -i content-type   # application/javascript
 curl -s -o /dev/null -w '%{http_code}\n' \
-  https://mrm-system.online/api/messaging/conversations/           # 403 while signed out
+  https://project-towems.online/api/messaging/conversations/           # 403 while signed out
 ```
 
 Rollback for an application release is the previous SHA plus the retained `dist.prev-<SHA>`
@@ -521,7 +566,7 @@ Rollback for an application release is the previous SHA plus the retained `dist.
 
 Release `6929c7e` added browser push. `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` and
 `VAPID_SUBJECT` are read from `/var/www/towems/.env`
-(`VAPID_SUBJECT` defaults to `mailto:no-reply@mrm-system.online`, which is valid here). Without
+(`VAPID_SUBJECT` defaults to `mailto:no-reply@project-towems.online`, which is valid here). Without
 the pair the app still delivers in-app messages; only closed-tab notifications stop.
 
 Generate and install the pair once per deployment:

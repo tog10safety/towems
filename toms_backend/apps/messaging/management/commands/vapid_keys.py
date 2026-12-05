@@ -44,7 +44,7 @@ class Command(BaseCommand):
         self.stdout.write(
             f"VAPID_PRIVATE_KEY={base64.b64encode(private_pem).decode('ascii')}"
         )
-        self.stdout.write("VAPID_SUBJECT=mailto:no-reply@mrm-system.online")
+        self.stdout.write("VAPID_SUBJECT=mailto:no-reply@project-towems.online")
         self.stdout.write("")
         self.stdout.write(
             self.style.WARNING(

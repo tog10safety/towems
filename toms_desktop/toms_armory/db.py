@@ -132,7 +132,15 @@ def _ensure(session: Session, key: str, default: str) -> None:
 
 def get_setting(session: Session, key: str, default: str = "") -> str:
     row = session.get(Setting, key)
-    return row.value if row is not None else default
+    value = row.value if row is not None else default
+    if key == "api_base":
+        # An installation that cached the lapsed domain follows the deployment
+        # to its current origin instead of dialling a host we no longer own.
+        current = config.normalize_api_base(value)
+        if row is not None and current != value:
+            row.value = current
+        return current
+    return value
 
 
 def set_setting(session: Session, key: str, value: Any) -> None:

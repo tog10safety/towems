@@ -36,7 +36,7 @@ Administrator rights are not required for the default per-user installation.
 
 1. On the first computer that opens the build, enter only the one-time
    activation token. The installer already points at the production service,
-   `https://mrm-system.online/api`; there is no server address to type. The
+   `https://project-towems.online/api`; there is no server address to type. The
    Logistics Officer generates the token in **Armory Management → Desktop App**
    after downloading the installer. The server verifies the signature and
    consumes the token; copying the installer to another machine does not provide
@@ -46,7 +46,7 @@ Administrator rights are not required for the default per-user installation.
    multiple units and the match is ambiguous, synchronization stops.
 3. Sign in.
 4. Open **Synchronization → Configure** and set:
-   - API address (prefilled with `https://mrm-system.online/api`; change it only
+   - API address (prefilled with `https://project-towems.online/api`; change it only
      when synchronizing with a different TOWEMS deployment);
    - TOWEMS armory-manager account username;
    - automatic sync and weekly schedule (default Sunday 23:00).

@@ -6,11 +6,27 @@ from toms_armory import api_client, config, db, services
 
 
 def test_fresh_install_uses_the_production_api_without_entry():
-    assert config.DEFAULT_API_BASE == "https://mrm-system.online/api"
+    assert config.DEFAULT_API_BASE == "https://project-towems.online/api"
     assert (
         api_client.validate_base_url(config.DEFAULT_API_BASE)
-        == "https://mrm-system.online/api"
+        == "https://project-towems.online/api"
     )
+
+
+def test_a_cached_address_on_the_lapsed_domain_follows_the_new_origin(database):
+    with db.session_scope() as session:
+        db.set_setting(session, "api_base", "https://mrm-system.online/api")
+
+    with db.session_scope() as session:
+        assert db.get_setting(session, "api_base") == config.DEFAULT_API_BASE
+
+    # A deliberate self-hosted deployment is left alone.
+    with db.session_scope() as session:
+        db.set_setting(session, "api_base", "https://armory.example.mil/api")
+        assert (
+            db.get_setting(session, "api_base")
+            == "https://armory.example.mil/api"
+        )
 
 
 def test_a_fresh_install_requires_enrollment_until_the_token_is_recorded(database):

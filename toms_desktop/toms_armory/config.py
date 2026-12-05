@@ -11,16 +11,34 @@ import os
 import platform
 import uuid
 from pathlib import Path
+from urllib.parse import urlsplit
 
 APP_NAME = "TOWEMS Armory Management"
 APP_VERSION = "1.0.2"
 ORGANISATION = "Tactical Operations Wings"
 
-DEFAULT_API_BASE = "https://mrm-system.online/api"
+DEFAULT_API_BASE = "https://project-towems.online/api"
+
+#: Hosts that no longer belong to this deployment. A lapsed registration can be
+#: bought by someone else, so a cached address on one of them must never be
+#: dialled again; the client moves to :data:`DEFAULT_API_BASE` instead.
+RETIRED_API_HOSTS = ("mrm-system.online", "www.mrm-system.online")
 DEFAULT_SESSION_MINUTES = 15
 DEFAULT_SYNC_WEEKDAY = 6  # Sunday (Monday is 0)
 DEFAULT_SYNC_HOUR = 23
 DEFAULT_SYNC_MINUTE = 0
+
+
+def normalize_api_base(base: str) -> str:
+    """Move an address on a retired host to the current API origin."""
+    value = (base or "").strip()
+    if not value:
+        return DEFAULT_API_BASE
+    try:
+        host = (urlsplit(value).hostname or "").lower()
+    except ValueError:
+        return value
+    return DEFAULT_API_BASE if host in RETIRED_API_HOSTS else value
 
 
 def data_dir() -> Path:

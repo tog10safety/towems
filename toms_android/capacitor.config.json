@@ -3,7 +3,7 @@
   "appName": "TOWEMS",
   "webDir": "www",
   "server": {
-    "url": "https://mrm-system.online",
+    "url": "https://project-towems.online",
     "androidScheme": "https",
     "cleartext": false
   },
