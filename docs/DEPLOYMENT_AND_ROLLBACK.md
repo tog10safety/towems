@@ -12,7 +12,12 @@
 > Verified after the switch: apex `200`, `www` and plain HTTP `301` to the apex,
 > `/api/messaging/conversations/` `403` while signed out. Rollback material:
 > `/var/backups/towems/env.before-domain.20261205T002959Z` (`.env`) and
-> `/var/backups/towems/nginx-mrm.before-domain.20261205T003206Z` (nginx site).
+> `/var/backups/towems/nginx-mrm.before-domain.20261205T003206Z` (nginx site). The old
+> certificate's renewal config is parked in `/var/backups/towems/letsencrypt-renewal/` so the
+> daily renewal stops failing on a name we no longer own; its live files stay in
+> `/etc/letsencrypt/live/mrm-system.online` for rollback. A deploy hook
+> `/etc/letsencrypt/renewal-hooks/deploy/reload-nginx.sh` reloads nginx after any renewal, and
+> `certbot renew --dry-run --cert-name project-towems.online` succeeds.
 >
 > **Live release: `0d77536`** (production checkout, 2026-12-05) — the domain move above;
 > nginx serves `/etc/letsencrypt/live/project-towems.online` and `towems.service` runs with the
@@ -42,6 +47,15 @@ done
 
 # 2. Issue the certificate for both names
 certbot certonly --nginx -d project-towems.online -d www.project-towems.online
+
+#    Serve a renewed certificate without waiting for a manual reload
+printf '#!/bin/sh\nsystemctl reload nginx\n' \
+  | sudo tee /etc/letsencrypt/renewal-hooks/deploy/reload-nginx.sh
+sudo chmod +x /etc/letsencrypt/renewal-hooks/deploy/reload-nginx.sh
+
+#    Stop the daily renewal failing on the lapsed name (files stay for rollback)
+sudo mv /etc/letsencrypt/renewal/mrm-system.online.conf \
+  /var/backups/towems/letsencrypt-renewal/
 
 # 3. .env — keep the IP so the droplet can still be reached directly
 sudo sed -i \
