@@ -1,6 +1,6 @@
 # TOWEMS Armory Desktop — Technical Documentation
 
-Version 1.0.2
+Version 1.0.3
 Application: TOWEMS Armory Management (offline desktop)
 Platform: Windows 10 / 11, Python 3.11, PySide6 6.12, SQLite, SQLAlchemy 2.1
 

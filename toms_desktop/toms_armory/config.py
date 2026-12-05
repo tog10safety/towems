@@ -14,7 +14,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 APP_NAME = "TOWEMS Armory Management"
-APP_VERSION = "1.0.2"
+APP_VERSION = "1.0.3"
 ORGANISATION = "Tactical Operations Wings"
 
 DEFAULT_API_BASE = "https://project-towems.online/api"
