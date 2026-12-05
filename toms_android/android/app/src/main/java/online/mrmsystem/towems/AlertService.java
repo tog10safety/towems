@@ -55,7 +55,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 public class AlertService extends Service {
 
     private static final String TAG = "TOWEMS/Alerts";
-    public static final String BASE_URL = "https://mrm-system.online";
+    public static final String BASE_URL = "https://project-towems.online";
     /** The deployment renames Django's cookie (SESSION_COOKIE_NAME in settings). */
     private static final String SESSION_COOKIE = "toms_session";
     /** The SPA reads this cookie to set the X-CSRFToken header; so do we. */

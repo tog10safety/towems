@@ -94,10 +94,10 @@ public class BiometricBridge {
                 return false;
             }
             Uri parsed = Uri.parse(url);
-            // Compare the host, not a string prefix: mrm-system.online.evil
+            // Compare the host, not a string prefix: project-towems.online.evil
             // must never be treated as the TOWEMS origin.
             return "https".equals(parsed.getScheme())
-                    && "mrm-system.online".equals(parsed.getHost());
+                    && "project-towems.online".equals(parsed.getHost());
         } catch (RuntimeException | InterruptedException error) {
             if (error instanceof InterruptedException) {
                 Thread.currentThread().interrupt();
