@@ -522,106 +522,101 @@ def safety_precautions(metrics: dict, risk: dict) -> list:
 
 
 def _validity(start, end) -> str:
-    return f"{start:%d %b %Y %H%M}H to {end:%d %b %Y %H%M}H (PST)"
+    return f"{start:%d %b %Y %H%M}H–{end:%d %b %Y %H%M}H (PST)"
 
 
-def _wind_sentence(metrics) -> str:
+def _wind_part(metrics) -> str:
     if not metrics["measured"]["wind"]:
-        return "Wind: not reported by the forecast source."
+        return "wind not reported by the source"
     direction = metrics.get("wind_direction")
     degrees = metrics.get("wind_direction_degrees")
     low = metrics.get("wind_speed_min")
     high = metrics.get("wind_speed_max")
     gust = metrics.get("wind_gust_max")
-    heading = f"from the {direction} ({degrees}°)" if direction else "direction not reported"
+    heading = f"wind from the {direction} ({degrees}°)" if direction else "wind direction not reported"
     speed = (
         f"{low}–{high} km/h"
         if low is not None and high is not None and low != high
         else f"{high if high is not None else low} km/h"
     )
     gusting = f", gusting to {gust} km/h" if gust is not None else ""
-    return f"Wind: {heading}, {speed}{gusting}."
+    return f"{heading}, {speed}{gusting}"
 
 
-def _visibility_sentence(metrics) -> str:
+def _visibility_part(metrics) -> str:
     if not metrics["measured"]["visibility"]:
-        return "Visibility: not reported by the forecast source."
+        return "visibility not reported by the source"
     low = metrics.get("visibility_min_km")
     mean = metrics.get("visibility_mean_km")
     if low is not None and mean is not None and low != mean:
-        return f"Visibility: {low:g}–{mean:g} km, lowest over the route."
+        return f"visibility {low:g}–{mean:g} km, lowest over the route"
     value = low if low is not None else mean
-    return f"Visibility: {value:g} km."
+    return f"visibility {value:g} km"
 
 
-def _cloud_sentence(metrics) -> str:
+def _cloud_part(metrics) -> str:
     if not metrics["measured"]["cloud"]:
-        return "Cloud: not reported by the forecast source; cloud ceiling not reported."
+        return "cloud not reported by the source, ceiling not reported"
     cover = metrics.get("cloud_cover")
     low = metrics.get("cloud_cover_low")
-    parts = [f"Cloud: {cover}% total cover"]
+    text = f"cloud {cover}% total cover"
     if low is not None:
-        parts.append(f"{low}% low-level cloud (below about 2 km)")
-    text = ", ".join(parts) + "."
+        text += f", {low}% low"
     # No public forecast field reports a ceiling; say so instead of estimating.
-    text += " Cloud ceiling not reported by the source."
-    return text
+    return text + ", ceiling not reported"
 
 
-def _precipitation_sentence(metrics) -> str:
+def _precipitation_part(metrics) -> str:
     if not metrics["measured"]["precipitation"]:
-        return "Precipitation: not reported by the forecast source."
+        return "precipitation not reported by the source"
     total = metrics.get("precipitation_total_mm")
     peak = metrics.get("precipitation_max_hourly_mm")
     probability = metrics.get("precipitation_probability")
-    parts = [f"Precipitation: {total:g} mm total over the window"]
+    text = f"precipitation {total:g} mm total"
     if peak is not None:
-        parts.append(f"peak {peak:g} mm/h")
-    text = ", ".join(parts)
+        text += f", peak {peak:g} mm/h"
     if probability is not None:
-        text += f"; up to {probability}% probability"
-    return text + "."
+        text += f", up to {probability}% probability"
+    return text
 
 
-def _thunderstorm_sentence(metrics) -> str:
+def _thunderstorm_part(metrics) -> str:
     hours = metrics.get("thunderstorm_hours") or 0
     cape = metrics.get("cape_max")
     if hours:
-        return f"Thunderstorms: forecast in {hours} sampled hour(s); treat as possible."
+        return f"thunderstorms forecast in {hours} sampled hour(s)"
     if cape is not None and cape >= 1000:
-        return (
-            f"Thunderstorms: none forecast, but CAPE reaches {cape} J/kg, "
-            "so development is possible."
-        )
-    return "Thunderstorms: none forecast in the mission window."
+        return f"no thunderstorms forecast, but CAPE reaches {cape} J/kg"
+    return "no thunderstorms forecast"
 
 
 def build_narrative(metrics, risk, concerns, precautions, start, end, places) -> str:
-    description = metrics.get("description") or "conditions not described by the source"
-    temperature = ""
-    if metrics.get("temperature_min") is not None and metrics.get("temperature_max") is not None:
-        temperature = (
-            f" Temperature {metrics['temperature_min']}–{metrics['temperature_max']}°C"
-        )
-        if metrics.get("humidity") is not None:
-            temperature += f", humidity about {metrics['humidity']}%"
-        temperature += "."
+    """One sentence: the briefing a planner can read at a glance in the field.
 
-    lines = [
-        f"WEATHER FORECAST — VALID {_validity(start, end)}",
-        f"Areas: {', '.join(places)}.",
-        f"General conditions: {description.capitalize()}.{temperature}",
-        _wind_sentence(metrics),
-        _visibility_sentence(metrics),
-        _cloud_sentence(metrics),
-        _precipitation_sentence(metrics),
-        _thunderstorm_sentence(metrics),
-        f"Weather risk: {risk['level']} — {'; '.join(risk['reasons'])}.",
-        f"Operational concerns: {'; '.join(concerns)}.",
-        f"Safety precautions: {'; '.join(precautions)}.",
-        f"Source: {source_statement()}.",
+    The structured ``concerns`` and ``precautions`` travel beside it in the API
+    response, so the sentence stays short enough to scan in a textarea.
+    """
+    description = metrics.get("description") or "conditions not described by the source"
+    conditions = description
+    if metrics.get("temperature_min") is not None and metrics.get("temperature_max") is not None:
+        conditions += f", {metrics['temperature_min']}–{metrics['temperature_max']}°C"
+        if metrics.get("humidity") is not None:
+            conditions += f", humidity {metrics['humidity']}%"
+
+    parts = [
+        conditions,
+        _wind_part(metrics),
+        _visibility_part(metrics),
+        _cloud_part(metrics),
+        _precipitation_part(metrics),
+        _thunderstorm_part(metrics),
+        f"weather risk {risk['level']}",
     ]
-    return "\n".join(lines)
+    return (
+        f"Forecast {_validity(start, end)} at {', '.join(places)}: "
+        + "; ".join(parts)
+        + f"; source {source_statement()}."
+    )
 
 
 def forecast_for(points, start_at=None, end_at=None) -> dict:

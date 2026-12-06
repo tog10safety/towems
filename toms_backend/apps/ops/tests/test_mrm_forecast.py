@@ -400,25 +400,27 @@ def test_narrative_covers_every_briefing_element(monkeypatch):
 
     assert result["available"] is True
     narrative = result["narrative"]
+    # One sentence, not a multi-line briefing.
+    assert "\n" not in narrative
+    assert ". " not in narrative
+    assert narrative.endswith(".")
     # Validity period and area.
-    assert "WEATHER FORECAST — VALID" in narrative
+    assert narrative.startswith("Forecast ")
     assert "(PST)" in narrative
-    assert "Areas: Camp Aguinaldo" in narrative
+    assert "at Camp Aguinaldo" in narrative
     # Wind direction, speed and gusts.
     assert "from the NE" in narrative
     assert "gusting to 70 km/h" in narrative
     # Visibility, cloud and precipitation.
-    assert "Visibility: 0.8" in narrative
-    assert "Cloud: 94% total cover" in narrative
-    assert "Cloud ceiling not reported by the source" in narrative
-    assert "Precipitation: 16 mm total" in narrative
+    assert "visibility 0.8" in narrative
+    assert "cloud 94% total cover" in narrative
+    assert "ceiling not reported" in narrative
+    assert "precipitation 16 mm total" in narrative
     assert "up to 90% probability" in narrative
-    # Thunderstorms, risk, concerns and precautions.
-    assert "Thunderstorms: forecast in 2 sampled hour(s)" in narrative
+    # Thunderstorms and risk.
+    assert "thunderstorms forecast in 2 sampled hour(s)" in narrative
     assert result["risk"]["level"] == "Severe"
-    assert "Weather risk: Severe" in narrative
-    assert "Operational concerns:" in narrative
-    assert "Safety precautions:" in narrative
+    assert "weather risk Severe" in narrative
     # Source is named honestly, not claimed to be PAGASA/METAR/TAF.
     assert "Open-Meteo" in narrative
     assert "not an official PAGASA, METAR or TAF observation" in narrative
@@ -444,10 +446,10 @@ def test_narrative_reports_missing_measurements_instead_of_guessing(monkeypatch)
     )
 
     narrative = result["narrative"]
-    assert "Wind: not reported by the forecast source." in narrative
-    assert "Visibility: not reported by the forecast source." in narrative
-    assert "Cloud: not reported by the forecast source" in narrative
-    assert "Precipitation: not reported by the forecast source." in narrative
+    assert "wind not reported by the source" in narrative
+    assert "visibility not reported by the source" in narrative
+    assert "cloud not reported by the source" in narrative
+    assert "precipitation not reported by the source" in narrative
     assert result["metrics"]["measured"] == {
         "wind": False,
         "visibility": False,
@@ -497,7 +499,7 @@ def test_forecast_endpoint_returns_the_narrative(monkeypatch, as_user, unit, cre
     assert response.status_code == 200
     body = response.json()
     assert body["available"] is True
-    assert "WEATHER FORECAST" in body["narrative"]
+    assert body["narrative"].startswith("Forecast ")
     assert body["risk"]["level"] in {"Low", "Moderate", "High", "Severe"}
     assert body["source_detail"].startswith("Open-Meteo")
 

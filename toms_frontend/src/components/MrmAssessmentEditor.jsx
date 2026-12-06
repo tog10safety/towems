@@ -483,10 +483,10 @@ export default function MrmAssessmentEditor({ mrmId, onSaved, onStateChange }) {
             label="Environment"
             required
             className="span-2"
-            hint="Generate a weather forecast from the mission's itinerary and hours, then review and edit the narrative before saving. Lighting, workspace and tempo stay in your words."
+            hint="Generate a one-sentence weather summary from the mission's itinerary and hours, then review and edit it before saving. Lighting, workspace and tempo stay in your words."
           >
             <Textarea
-              rows={12}
+              rows={4}
               value={model.environment}
               disabled={!editable}
               placeholder="e.g. Rainy and wet, poor visibility. Overnight. Slippery trail. High tempo."
@@ -517,7 +517,7 @@ export default function MrmAssessmentEditor({ mrmId, onSaved, onStateChange }) {
             )}
             {editable && forecast?.source_detail && (
               <p className="hint" style={{ marginBottom: 0 }}>
-                Source: {forecast.source_detail}. Edit the narrative above before saving.
+                Source: {forecast.source_detail}. Edit the summary above before saving.
               </p>
             )}
             {!editable && forecastNote && <p className="hint">{forecastNote}</p>}
