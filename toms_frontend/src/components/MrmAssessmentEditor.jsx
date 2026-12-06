@@ -483,7 +483,7 @@ export default function MrmAssessmentEditor({ mrmId, onSaved, onStateChange }) {
             label="Environment"
             required
             className="span-2"
-            hint="Generate a one-sentence weather summary from the mission's itinerary and hours, then review and edit it before saving. Lighting, workspace and tempo stay in your words."
+            hint="Generate a short weather summary from the mission's itinerary and hours, then review and edit it before saving. Lighting, workspace and tempo stay in your words."
           >
             <Textarea
               rows={4}

@@ -3,9 +3,10 @@
 The assessment asks what the weather will be like over the hours and places the
 mission actually covers, so this module asks a forecast provider for that window
 instead of making the planner guess. It then turns the hourly samples into the
-narrative the Environment field carries: general conditions, wind, visibility,
-cloud, precipitation, thunderstorm potential, the validity period, the source,
-a weather risk level, operational concerns and safety precautions.
+short briefing the Environment field carries: the validity period and operational
+area, conditions and temperature, visibility, probability of rain, thunderstorm
+potential and a weather risk level. Wind, cloud cover and the source are kept out
+of that text; operational concerns and safety precautions stay in the response.
 
 Configuration
 -------------
@@ -525,98 +526,66 @@ def _validity(start, end) -> str:
     return f"{start:%d %b %Y %H%M}H–{end:%d %b %Y %H%M}H (PST)"
 
 
-def _wind_part(metrics) -> str:
-    if not metrics["measured"]["wind"]:
-        return "wind not reported by the source"
-    direction = metrics.get("wind_direction")
-    degrees = metrics.get("wind_direction_degrees")
-    low = metrics.get("wind_speed_min")
-    high = metrics.get("wind_speed_max")
-    gust = metrics.get("wind_gust_max")
-    heading = f"wind from the {direction} ({degrees}°)" if direction else "wind direction not reported"
-    speed = (
-        f"{low}–{high} km/h"
-        if low is not None and high is not None and low != high
-        else f"{high if high is not None else low} km/h"
-    )
-    gusting = f", gusting to {gust} km/h" if gust is not None else ""
-    return f"{heading}, {speed}{gusting}"
-
-
 def _visibility_part(metrics) -> str:
     if not metrics["measured"]["visibility"]:
-        return "visibility not reported by the source"
+        return "visibility not reported"
     low = metrics.get("visibility_min_km")
     mean = metrics.get("visibility_mean_km")
     if low is not None and mean is not None and low != mean:
-        return f"visibility {low:g}–{mean:g} km, lowest over the route"
+        return f"{low:g}–{mean:g} km"
     value = low if low is not None else mean
-    return f"visibility {value:g} km"
-
-
-def _cloud_part(metrics) -> str:
-    if not metrics["measured"]["cloud"]:
-        return "cloud not reported by the source, ceiling not reported"
-    cover = metrics.get("cloud_cover")
-    low = metrics.get("cloud_cover_low")
-    text = f"cloud {cover}% total cover"
-    if low is not None:
-        text += f", {low}% low"
-    # No public forecast field reports a ceiling; say so instead of estimating.
-    return text + ", ceiling not reported"
+    return f"{value:g} km"
 
 
 def _precipitation_part(metrics) -> str:
     if not metrics["measured"]["precipitation"]:
-        return "precipitation not reported by the source"
-    total = metrics.get("precipitation_total_mm")
-    peak = metrics.get("precipitation_max_hourly_mm")
+        return "precipitation not reported"
     probability = metrics.get("precipitation_probability")
-    text = f"precipitation {total:g} mm total"
-    if peak is not None:
-        text += f", peak {peak:g} mm/h"
-    if probability is not None:
-        text += f", up to {probability}% probability"
-    return text
+    total = metrics.get("precipitation_total_mm") or 0
+    if probability is None:
+        return f"{total:g} mm of rain" if total else "no rain forecast"
+    if probability >= 70:
+        return f"high probability of rain (up to {probability}%)"
+    if probability >= 40:
+        return f"moderate probability of rain (up to {probability}%)"
+    if probability >= 20:
+        return f"slight chance of rain (up to {probability}%)"
+    return f"low probability of rain (up to {probability}%)"
 
 
 def _thunderstorm_part(metrics) -> str:
     hours = metrics.get("thunderstorm_hours") or 0
     cape = metrics.get("cape_max")
     if hours:
-        return f"thunderstorms forecast in {hours} sampled hour(s)"
+        return f"Thunderstorms forecast in {hours} sampled hour(s)."
     if cape is not None and cape >= 1000:
-        return f"no thunderstorms forecast, but CAPE reaches {cape} J/kg"
-    return "no thunderstorms forecast"
+        return f"No thunderstorms forecast, though CAPE reaches {cape} J/kg."
+    return "No thunderstorms forecast."
 
 
 def build_narrative(metrics, risk, concerns, precautions, start, end, places) -> str:
-    """One sentence: the briefing a planner can read at a glance in the field.
+    """The short briefing the Environment field carries.
 
-    The structured ``concerns`` and ``precautions`` travel beside it in the API
-    response, so the sentence stays short enough to scan in a textarea.
+    Kept to the agreed template - forecast period and area, conditions and
+    temperature, visibility, rain probability, thunderstorm potential and the
+    weather risk - so a planner can read it at a glance. Wind, cloud cover and
+    the data source are left out of this text; the source and the structured
+    ``concerns`` / ``precautions`` still travel in the API response.
     """
-    description = metrics.get("description") or "conditions not described by the source"
-    conditions = description
+    description = metrics.get("description") or "conditions not described"
+    text = f"Forecast: {_validity(start, end)} {', '.join(places)}, {description.capitalize()}"
     if metrics.get("temperature_min") is not None and metrics.get("temperature_max") is not None:
-        conditions += f", {metrics['temperature_min']}–{metrics['temperature_max']}°C"
-        if metrics.get("humidity") is not None:
-            conditions += f", humidity {metrics['humidity']}%"
-
-    parts = [
-        conditions,
-        _wind_part(metrics),
-        _visibility_part(metrics),
-        _cloud_part(metrics),
-        _precipitation_part(metrics),
-        _thunderstorm_part(metrics),
-        f"weather risk {risk['level']}",
-    ]
-    return (
-        f"Forecast {_validity(start, end)} at {', '.join(places)}: "
-        + "; ".join(parts)
-        + f"; source {source_statement()}."
-    )
+        text += (
+            f" with {metrics['temperature_min']}–{metrics['temperature_max']}°C temperature"
+        )
+    if metrics["measured"]["visibility"]:
+        text += f", visibility of {_visibility_part(metrics)}"
+    else:
+        text += ", visibility not reported"
+    text += f", and {_precipitation_part(metrics)}."
+    text += f" {_thunderstorm_part(metrics)}"
+    text += f" Weather Risk: {risk['level'].upper()}."
+    return text
 
 
 def forecast_for(points, start_at=None, end_at=None) -> dict:
