@@ -126,6 +126,9 @@ export default function MrmAssessmentEditor({ mrmId, onSaved, onStateChange }) {
   const [picked, setPicked] = useState([]);
   const [forecasting, setForecasting] = useState(false);
   const [forecastNote, setForecastNote] = useState("");
+  // The last successful forecast: its risk level and source are shown beside
+  // the button, and its narrative is what the planner may edit in the field.
+  const [forecast, setForecast] = useState(null);
   const [personQuery, setPersonQuery] = useState("");
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
@@ -315,15 +318,21 @@ export default function MrmAssessmentEditor({ mrmId, onSaved, onStateChange }) {
     setForecasting(true);
     setForecastNote("");
     setError("");
+    setForecast(null);
     try {
       const result = await api.get(`/risk-register/${mrmId}/forecast/`);
       if (result.available) {
-        // The forecast goes into the conditions box itself - the planner can
-        // then edit it like anything else they typed.
-        setEnvironment(result.summary);
+        // The forecast narrative goes into the conditions box itself - the
+        // planner reviews and edits it like anything else they typed.
+        setEnvironment(result.narrative || result.summary);
+        setForecast(result);
         setForecastNote("");
       } else {
-        setForecastNote(result.detail || "No forecast is available for this mission.");
+        // No data means no narrative: say so and leave the field untouched
+        // rather than filling it with an assumed forecast.
+        setForecastNote(
+          result.detail || "No forecast is available for this mission."
+        );
       }
     } catch (err) {
       setForecastNote(err.message || "The forecast could not be fetched.");
@@ -471,13 +480,13 @@ export default function MrmAssessmentEditor({ mrmId, onSaved, onStateChange }) {
       <Card title="Assumptions and conditions">
         <div className="form-grid">
           <Field
-            label="Environmental conditions"
+            label="Environment"
             required
             className="span-2"
-            hint="Weather, lighting, workspace and operational tempo — write them as you would brief them."
+            hint="Generate a weather forecast from the mission's itinerary and hours, then review and edit the narrative before saving. Lighting, workspace and tempo stay in your words."
           >
             <Textarea
-              rows={4}
+              rows={12}
               value={model.environment}
               disabled={!editable}
               placeholder="e.g. Rainy and wet, poor visibility. Overnight. Slippery trail. High tempo."
@@ -486,10 +495,30 @@ export default function MrmAssessmentEditor({ mrmId, onSaved, onStateChange }) {
             {editable && (
               <div className="inline-row">
                 <Button variant="ghost" size="sm" onClick={loadForecast} disabled={forecasting}>
-                  {forecasting ? "Checking the forecast…" : "Use forecast weather"}
+                  {forecasting ? "Checking the forecast…" : "Generate weather forecast"}
                 </Button>
+                {forecast?.risk?.level && (
+                  <Badge
+                    tone={
+                      forecast.risk.level === "Severe"
+                        ? "danger"
+                        : forecast.risk.level === "High"
+                          ? "warning"
+                          : forecast.risk.level === "Moderate"
+                            ? "info"
+                            : "success"
+                    }
+                  >
+                    Weather risk: {forecast.risk.level}
+                  </Badge>
+                )}
                 {forecastNote && <span className="hint">{forecastNote}</span>}
               </div>
+            )}
+            {editable && forecast?.source_detail && (
+              <p className="hint" style={{ marginBottom: 0 }}>
+                Source: {forecast.source_detail}. Edit the narrative above before saving.
+              </p>
             )}
             {!editable && forecastNote && <p className="hint">{forecastNote}</p>}
           </Field>

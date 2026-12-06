@@ -321,6 +321,152 @@ def test_forecast_endpoint_uses_the_units_location_for_a_manual_mrm(
     assert "longitude=121.06220" in requested["url"]
 
 
+# ---------------------------------------------------------------------------
+# The narrative the Environment field carries
+# ---------------------------------------------------------------------------
+
+
+def full_hourly(moment, codes=(95, 95, 63, 3)):
+    """A recorded payload with every measurement the narrative reports."""
+    times = [
+        (moment + dt.timedelta(hours=offset)).strftime("%Y-%m-%dT%H:%M")
+        for offset in range(len(codes))
+    ]
+    return {
+        "time": times,
+        "weather_code": list(codes),
+        "precipitation": [8.0, 6.0, 2.0, 0.0][: len(codes)],
+        "precipitation_probability": [90, 85, 70, 40][: len(codes)],
+        "temperature_2m": [27, 28, 29, 30][: len(codes)],
+        "relative_humidity_2m": [88, 85, 80, 75][: len(codes)],
+        "wind_speed_10m": [45, 50, 30, 20][: len(codes)],
+        "wind_direction_10m": [45, 50, 60, 70][: len(codes)],
+        "wind_gusts_10m": [65, 70, 40, 30][: len(codes)],
+        "visibility": [800, 1200, 4000, 10000][: len(codes)],
+        "cloud_cover": [100, 100, 95, 80][: len(codes)],
+        "cloud_cover_low": [90, 90, 70, 40][: len(codes)],
+        "cape": [1800, 1600, 900, 300][: len(codes)],
+    }
+
+
+def test_narrative_covers_every_briefing_element(monkeypatch):
+    base = dt.datetime.now().replace(minute=0, second=0, microsecond=0) + dt.timedelta(
+        days=1
+    )
+    monkeypatch.setattr(
+        weather, "_http_get_json", lambda url, timeout=8: {"hourly": full_hourly(base)}
+    )
+
+    result = weather.forecast_for(
+        [{"name": "Camp Aguinaldo", "latitude": 14.6091, "longitude": 121.0622}],
+        base,
+        base + dt.timedelta(hours=4),
+    )
+
+    assert result["available"] is True
+    narrative = result["narrative"]
+    # Validity period and area.
+    assert "WEATHER FORECAST — VALID" in narrative
+    assert "(PST)" in narrative
+    assert "Areas: Camp Aguinaldo" in narrative
+    # Wind direction, speed and gusts.
+    assert "from the NE" in narrative
+    assert "gusting to 70 km/h" in narrative
+    # Visibility, cloud and precipitation.
+    assert "Visibility: 0.8" in narrative
+    assert "Cloud: 94% total cover" in narrative
+    assert "Cloud ceiling not reported by the source" in narrative
+    assert "Precipitation: 16 mm total" in narrative
+    assert "up to 90% probability" in narrative
+    # Thunderstorms, risk, concerns and precautions.
+    assert "Thunderstorms: forecast in 2 sampled hour(s)" in narrative
+    assert result["risk"]["level"] == "Severe"
+    assert "Weather risk: Severe" in narrative
+    assert "Operational concerns:" in narrative
+    assert "Safety precautions:" in narrative
+    # Source is named honestly, not claimed to be PAGASA/METAR/TAF.
+    assert "Open-Meteo" in narrative
+    assert "not an official PAGASA, METAR or TAF observation" in narrative
+    # The text is what the field receives, and every concern is structured too.
+    assert result["concerns"] and result["precautions"]
+
+
+def test_narrative_reports_missing_measurements_instead_of_guessing(monkeypatch):
+    base = dt.datetime.now().replace(minute=0, second=0, microsecond=0) + dt.timedelta(
+        days=1
+    )
+    hourly = {
+        "time": [base.strftime("%Y-%m-%dT%H:%M")],
+        "weather_code": [3],
+        "temperature_2m": [28],
+    }
+    monkeypatch.setattr(weather, "_http_get_json", lambda url, timeout=8: {"hourly": hourly})
+
+    result = weather.forecast_for(
+        [{"name": "Camp Aguinaldo", "latitude": 14.6091, "longitude": 121.0622}],
+        base,
+        base + dt.timedelta(hours=2),
+    )
+
+    narrative = result["narrative"]
+    assert "Wind: not reported by the forecast source." in narrative
+    assert "Visibility: not reported by the forecast source." in narrative
+    assert "Cloud: not reported by the forecast source" in narrative
+    assert "Precipitation: not reported by the forecast source." in narrative
+    assert result["metrics"]["measured"] == {
+        "wind": False,
+        "visibility": False,
+        "cloud": False,
+        "precipitation": False,
+        "temperature": True,
+    }
+
+
+@pytest.mark.parametrize(
+    "metrics,expected",
+    [
+        ({"wind_speed_max": 10, "visibility_min_km": 20}, "Low"),
+        ({"wind_speed_max": 30, "visibility_min_km": 20}, "Moderate"),
+        # A gust under a light sustained wind escalates only one band.
+        ({"wind_speed_max": 17, "wind_gust_max": 45}, "Moderate"),
+        ({"wind_speed_max": 17, "wind_gust_max": 70}, "High"),
+        ({"wind_speed_max": 45, "visibility_min_km": 20}, "High"),
+        ({"wind_speed_max": 65, "visibility_min_km": 20}, "Severe"),
+        ({"thunderstorm_hours": 1, "visibility_min_km": 20}, "High"),
+        ({"visibility_min_km": 0.5}, "Severe"),
+    ],
+)
+def test_risk_level_follows_the_forecast(metrics, expected):
+    assert weather.assess_risk(metrics)["level"] == expected
+
+
+def test_forecast_endpoint_returns_the_narrative(monkeypatch, as_user, unit, creator):
+    form = make_form(unit, creator)
+    mission = link_mission(
+        form,
+        unit,
+        creator,
+        start=dt.datetime.now() + dt.timedelta(days=1),
+        end=dt.datetime.now() + dt.timedelta(days=1, hours=6),
+    )
+    add_trip(mission, unit, creator, [("Camp Aguinaldo", 14.6091, 121.0622)])
+    base = dt.datetime.now().replace(minute=0, second=0, microsecond=0) + dt.timedelta(
+        days=1, hours=2
+    )
+    monkeypatch.setattr(
+        weather, "_http_get_json", lambda url, timeout=8: {"hourly": full_hourly(base)}
+    )
+
+    response = as_user(creator).get(f"/api/risk-register/{form.id}/forecast/")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["available"] is True
+    assert "WEATHER FORECAST" in body["narrative"]
+    assert body["risk"]["level"] in {"Low", "Moderate", "High", "Severe"}
+    assert body["source_detail"].startswith("Open-Meteo")
+
+
 def test_forecast_without_a_mission_or_marker_says_what_to_set(
     as_user, unit, creator
 ):
