@@ -210,6 +210,11 @@ def _window(start_at, end_at):
         end = start
     if start < now:
         start = now
+    # Clamping the start to "now" can leave the end behind it (a mission whose
+    # window has already passed). Ask for a fresh window instead of sending the
+    # provider an inverted start/end date, which it rejects with HTTP 400.
+    if end <= start:
+        end = start + dt.timedelta(hours=6)
     horizon = now + dt.timedelta(days=MAX_FORECAST_DAYS)
     if start > horizon:
         raise WeatherError(

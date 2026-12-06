@@ -280,6 +280,41 @@ def test_forecast_refuses_without_coordinates():
         weather.forecast_for([], None, None)
 
 
+def test_forecast_for_a_past_window_asks_for_a_fresh_one(monkeypatch):
+    """A mission whose hours have passed must not send inverted dates."""
+    requested = {}
+    moment = dt.datetime.now().replace(minute=0, second=0, microsecond=0) + dt.timedelta(
+        hours=1
+    )
+    hourly = {
+        "time": [moment.strftime("%Y-%m-%dT%H:%M")],
+        "weather_code": [3],
+        "precipitation": [0],
+        "temperature_2m": [28],
+        "wind_speed_10m": [7],
+    }
+
+    def fake_get(url, timeout=8):
+        requested["url"] = url
+        return {"hourly": hourly}
+
+    monkeypatch.setattr(weather, "_http_get_json", fake_get)
+    past = dt.datetime.now() - dt.timedelta(days=2)
+
+    result = weather.forecast_for(
+        [{"name": "Camp Aguinaldo", "latitude": 14.6091, "longitude": 121.0622}],
+        past,
+        past + dt.timedelta(hours=4),
+    )
+
+    assert result["available"] is True
+    from urllib.parse import parse_qs, urlsplit
+
+    query = parse_qs(urlsplit(requested["url"]).query)
+    assert query["start_date"][0] <= query["end_date"][0]
+    assert result["window"]["end"] > result["window"]["start"]
+
+
 def test_forecast_endpoint_uses_the_units_location_for_a_manual_mrm(
     monkeypatch, as_user, unit, creator
 ):
